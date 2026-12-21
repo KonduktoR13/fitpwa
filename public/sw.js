@@ -1,68 +1,41 @@
-const CACHE_NAME = "training-log-pwa-v46";
-const APP_SHELL = [
-  "./",
-  "./index.html",
-  "./manifest.webmanifest",
-  "./icons/icon-192.png",
-  "./icons/icon-512.png"
-];
+// __REVISION__ and __SHELL__ are filled in by vite.config.js during the build.
+const PREFIX = "training-log-pwa-";
+const CACHE_NAME = `${PREFIX}__REVISION__`;
+const SHELL = __SHELL__;
+const ROOT = self.registration.scope;
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)));
+  // addAll rejects on any non-2xx answer, so an error page can never
+  // replace the working application shell.
+  event.waitUntil(
+    caches.open(CACHE_NAME)
+      .then((cache) => cache.addAll(SHELL.map((path) => new Request(new URL(path, ROOT), { cache: "reload" }))))
+      .catch(async (error) => {
+        await caches.delete(CACHE_NAME);
+        throw error;
+      })
+  );
 });
 
 self.addEventListener("message", (event) => {
-  if (event.data?.type === "SKIP_WAITING") {
-    self.skipWaiting();
-  }
+  if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
+  // Other PWAs can share this origin: only touch our own caches.
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith(PREFIX) && key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
-
-  const request = event.request;
-  const url = new URL(request.url);
-  const isNavigation = request.mode === "navigate";
-  const isHashedAsset = url.pathname.includes("/assets/");
-
-  if (isNavigation) {
-    event.respondWith(networkFirst(request, "./index.html"));
-    return;
-  }
-
-  if (isHashedAsset) {
-    event.respondWith(cacheFirst(request));
-    return;
-  }
-
-  event.respondWith(networkFirst(request));
+  const { request } = event;
+  if (request.method !== "GET" || !request.url.startsWith(ROOT)) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const cached = await cache.match(request.mode === "navigate" ? ROOT : request);
+    return cached || fetch(request);
+  })());
 });
-
-async function networkFirst(request, fallbackUrl) {
-  const cache = await caches.open(CACHE_NAME);
-  try {
-    const response = await fetch(request);
-    cache.put(request, response.clone());
-    return response;
-  } catch {
-    return (await caches.match(request)) || (fallbackUrl ? caches.match(fallbackUrl) : undefined) || Response.error();
-  }
-}
-
-async function cacheFirst(request) {
-  const cached = await caches.match(request);
-  if (cached) return cached;
-  const response = await fetch(request);
-  const cache = await caches.open(CACHE_NAME);
-  cache.put(request, response.clone());
-  return response;
-}

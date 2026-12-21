@@ -14,6 +14,8 @@ export const DEFAULT_COACH_CONFIG = Object.freeze({
   historyLimit: 5,
   personalRetentionMinSamples: 3,
   longGapDays: 21,
+  layoffDays: 42,
+  layoffFactor: 0.9,
   backoffDeviation: 0.07,
   severeRetention: 0.8
 });
@@ -128,6 +130,8 @@ function result(action, confidence, values = {}) {
     action,
     weight: values.weight ?? null,
     reps: values.reps ?? null,
+    // One concrete number to aim for inside the range.
+    targetReps: values.reps ? clamp(values.targetReps ?? values.reps.max, values.reps.min, values.reps.max) : null,
     targetRir: values.targetRir ?? null,
     confidence,
     reasonCodes: values.reasonCodes || [],
@@ -158,6 +162,20 @@ function startingRecommendation({ sessions, draftWeight, increment, config, conf
   const longGap = latest.date > 0 && now - latest.date > config.longGapDays * DAY_MS;
   const newlyAdopted = sessions.length >= 2 && latest.primaryWeight > sessions.at(-2).primaryWeight && recentSameWeight.length === 1;
 
+  if (latest.date > 0 && now - latest.date > config.layoffDays * DAY_MS) {
+    // Round down to a loadable weight, but always at least one step below.
+    const reduced = Math.min(anchor - increment, anchor - Math.ceil((anchor * (1 - config.layoffFactor)) / increment) * increment);
+    if (reduced >= increment) {
+      return result(COACH_ACTIONS.DECREASE, confidence, {
+        weight: Math.round(reduced * 100) / 100,
+        reps: { min: config.repMin, max: config.repMax },
+        targetReps: Math.round((config.repMin + config.repMax) / 2),
+        targetRir: { min: 2, max: 3 },
+        reasonCodes: ["layoff_return"]
+      });
+    }
+  }
+
   if (tooHeavy >= 2) {
     return result(COACH_ACTIONS.DECREASE, confidence, {
       weight: Math.max(increment, anchor - increment),
@@ -171,14 +189,20 @@ function startingRecommendation({ sessions, draftWeight, increment, config, conf
     return result(COACH_ACTIONS.INCREASE, confidence, {
       weight: anchor + increment,
       reps: { min: config.repMin, max: Math.max(config.repMin, config.repMax - 2) },
+      targetReps: config.repMin,
       targetRir: config.targetRir,
       reasonCodes: ["rolling_progress_confirmed"]
     });
   }
 
+  // Double progression: beat the first set at this weight by one repetition,
+  // unless it was already close to failure.
+  const opener = latest.sets.find((set) => Number(set.weight) === anchor);
+  const repGoal = Number(opener.reps) + (Number(opener.rir) >= config.targetRir && !longGap ? 1 : 0);
   return result(COACH_ACTIONS.HOLD, confidence, {
     weight: anchor,
     reps: { min: config.repMin, max: config.repMax },
+    targetReps: repGoal,
     targetRir: config.targetRir,
     reasonCodes: [
       newlyAdopted ? "consolidate_new_weight" : longGap ? "long_gap_hold" : sessions.length === 1 ? "limited_history_hold" : "history_hold"
@@ -276,11 +300,28 @@ export function recommendNextSet(input) {
   }
 
   const projectedFatigue = actualRetention < expected.value ? 1 : 0;
+  const nextReps = repTarget(latest, config, projectedFatigue);
   return result(COACH_ACTIONS.HOLD, confidence, {
     weight: Number(latest.weight),
-    reps: repTarget(latest, config, projectedFatigue),
+    reps: nextReps,
+    targetReps: Math.round((nextReps.min + nextReps.max) / 2),
     targetRir: config.targetRir,
     reasonCodes: [fatigueVsExpected ? "fatigue_but_hold" : currentSets.length > 1 ? "normal_set_fatigue" : "today_in_target"],
     signals: commonSignals
   });
+}
+
+// A short ramp to the working weight, limited to loads the equipment allows.
+export function warmupPlan(workWeight, increment, barWeight = 0) {
+  if (!(workWeight > 0) || !(increment > 0)) return [];
+  const steps = [];
+  const add = (weight, reps) => {
+    const rounded = Math.round(weight * 100) / 100;
+    if (rounded > 0 && rounded >= barWeight && rounded < workWeight * 0.92 && rounded > (steps.at(-1)?.weight || 0)) steps.push({ weight: rounded, reps });
+  };
+  if (barWeight > 0) add(barWeight, 10);
+  [[0.5, 8], [0.7, 5], [0.85, 2]].forEach(([share, reps]) => {
+    add(barWeight + Math.floor((workWeight * share - barWeight) / increment + 1e-9) * increment, reps);
+  });
+  return steps;
 }

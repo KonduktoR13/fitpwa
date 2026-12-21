@@ -113,3 +113,10 @@ These are acceptance examples, not hardcoded exercise rules.
 ## v1 limitations
 
 The engine does not know the user’s program, goal priority, planned set count, rest actually taken, technique, pain, injury, sleep or whether a machine’s weight labels are comparable after equipment changes. A small history cannot estimate individual fatigue reliably. RIR and e1RM-like calculations remain noisy. The defaults target general strength/hypertrophy work and should not be presented as medical advice or powerlifting peaking guidance.
+
+## v2 additions (2.0.0)
+
+- `targetReps`: one concrete number inside the range. At the start of a held weight it is the previous opening set plus one repetition when that set had at least the target RIR. “Apply” fills this number and leaves RIR empty, because RIR must describe the set actually performed.
+- After a gap over 42 days the first recommendation is at least 10% (and at least one increment) lighter. This is a cautious engineering heuristic; gaps of 22–42 days still hold the weight.
+- `warmupPlan`: empty bar where one exists, then about 50/70/85% of the working weight, rounded down to loadable steps. It is a convenience ramp and never affects recommendations.
+- Records and session verdicts live in `src/insights.js`, separate from the recommendation engine.

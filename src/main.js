@@ -1,489 +1,65 @@
 import "./styles.css";
-import { recommendNextSet } from "./coach/engine.js";
+import "./ui.css";
+import { estonianPhrases } from "./i18n.js";
+import { recommendNextSet, warmupPlan } from "./coach/engine.js";
 import { buildCoachContext, coachSupported, defaultWeightIncrement, exerciseCoachDefaults } from "./coach/context.js";
 import { formatCoachRecommendation } from "./coach/messages.js";
+import { DATA_VERSION, exerciseDumbbellCount, isRowingExercise, migrateState, readBackup, reserveValue, uid } from "./data.js";
+import { assessSession, assessSet, dayKey, daysSince, estimatedE1rm, nextMilestone, recordSetIds, validE1rmSet, weeklyActivity } from "./insights.js";
 
 const STORAGE_KEY = "training-log-pwa-state-v1";
 const LANGUAGE_KEY = "training-log-pwa-language";
-const DATA_VERSION = 9;
-const UNDO_DURATION_MS = 5000;
+const RECOVERY_KEY = "training-log-pwa-recovery";
+const SESSION_KEY = "training-log-pwa-session";
+const SESSION_MAX_AGE_MS = 3 * 60 * 60 * 1000;
+const UNDO_DURATION_MS = 7000;
 let currentLanguage = localStorage.getItem(LANGUAGE_KEY) === "ru" ? "ru" : "et";
 
-// The application predates i18n and its Russian copy is embedded in the render
-// functions. Keeping this ordered phrase table in one place lets every screen,
-// chart tooltip, validation message and PWA prompt use the same Estonian copy
-// without changing the shape of saved workout data.
-const estonianPhrases = [
-  ["Силовой журнал", "Treeningpäevik"],
-  ["локально на устройстве", "andmed ainult selles seadmes"],
-  ["На главную", "Avalehele"],
-  ["Ручной режим", "Käsitsi sisestamine"],
-  ["Здесь появится динамика после первых подходов", "Areng kuvatakse pärast esimesi seeriaid"],
-  ["Сегодня по этому упражнению ещё нет подходов.", "Täna pole selle harjutuse juures veel seeriaid."],
-  ["Пока есть только одна тренировка. Тренд появится после следующей.", "Praegu on ainult üks treening. Trend ilmub pärast järgmist."],
-  ["Пока есть только одна тренировка. Сравнение появится после следующей.", "Praegu on ainult üks treening. Võrdlus ilmub pärast järgmist."],
-  ["Тренд предварительный: всего 2 тренировки. Линия показывает только изменение между двумя точками, а не устойчивую тенденцию.", "Trend on esialgne: treeninguid on ainult kaks. Joon näitab kahe punkti vahelist muutust, mitte püsivat suundumust."],
-  ["Производительность — условный индекс сессии: растёт, когда дистанция больше и/или средний темп быстрее. Используется только для сравнения своих тренировок между собой.", "Sooritus on treeningu võrdlusindeks: see kasvab pikema distantsi ja/või kiirema keskmise tempo korral. Indeks on mõeldud ainult enda treeningute võrdlemiseks."],
-  ["Условный индекс сессии: растёт, когда дистанция больше и/или средний темп быстрее. Используется только для сравнения своих тренировок между собой.", "Treeningu võrdlusindeks kasvab pikema distantsi ja/või kiirema keskmise tempo korral. Seda kasutatakse ainult enda treeningute võrdlemiseks."],
-  ["Средний темп на 500 м. В гребле меньшее время означает более высокую скорость.", "Keskmine tempo 500 m kohta. Sõudmises tähendab lühem aeg suuremat kiirust."],
-  ["Если бы ты держал этот же темп 3000 м, получилось бы примерно такое время.", "Kui hoiaksid sama tempot 3000 m, oleks tulemus ligikaudu selline."],
-  ["Дистанция не окрашивается как хорошо или плохо: цели сессий могут отличаться.", "Distantsi ei hinnata heaks ega halvaks, sest treeningute eesmärgid võivad erineda."],
-  ["Сохранение силы:", "Jõu säilimine:"],
-  ["Показывает, насколько последний рабочий подход сохранил силу относительно лучшего подхода сессии.", "Näitab, kui hästi säilis viimases tööseerias jõud võrreldes treeningu parima seeriaga."],
-  ["Недостаточно рабочих подходов для оценки сохранения силы.", "Jõu säilimise hindamiseks pole piisavalt tööseeriaid."],
-  ["Меньше = ближе к отказу. Само по себе снижение не является ухудшением.", "Väiksem = suutlikkuse piirile lähemal. Vähenemine ei tähenda iseenesest halvenemist."],
-  ["Рабочие подходы с запасом 0–3 RIR.", "Tööseeriad varuga 0–3 RIR."],
-  ["Сумма вес × повторения без разминки.", "Raskuse ja korduste summa ilma soojendusseeriateta."],
-  ["Настройка тренажёра сохраняется только в истории и не участвует в расчёте прогресса.", "Seadme seadistus talletatakse ainult ajalukku ega mõjuta arengu arvutust."],
-  ["Настройка сохраняется как контекст. Она не считается сложностью и не влияет на прогресс.", "Seadistus salvestatakse lisateabena. Seda ei käsitleta raskusena ja see ei mõjuta arengut."],
-  ["Здесь важны время, дистанция и ровная привычка разогрева, без оценки тяжести.", "Siin on olulised aeg, distants ja ühtlane soojendusharjumus, koormust eraldi hindamata."],
-  ["3000 м - быстрый пресет для рабочего фит-теста, обычные тренировки можно писать с любой дистанцией.", "3000 m on fitness-testi kiirvalik; tavatreeningu võib salvestada mis tahes distantsiga."],
-  ["Нормы из Android: муж. 18-29 13:30, 30-39 14:00, 40-49 14:30, 50+ 15:00; жен. 15:00.", "Androidi normid: mehed 18–29 13:30, 30–39 14:00, 40–49 14:30, 50+ 15:00; naised 15:00."],
-  ["Экспорт сохраняет упражнения, подходы, картинки и настройки в один JSON-файл.", "Eksport salvestab harjutused, seeriad, pildid ja seaded ühte JSON-faili."],
-  ["Кнопка установки появляется, когда браузер разрешает установку.", "Paigaldusnupp ilmub siis, kui brauser lubab rakenduse paigaldada."],
-  ["Приложение проверяет новый service worker при запуске и раз в минуту.", "Rakendus kontrollib uut service worker'it käivitamisel ja kord minutis."],
-  ["Последняя загруженная версия открывается без сети, данные остаются на устройстве.", "Viimati laaditud versioon töötab võrguühenduseta ja andmed jäävad seadmesse."],
-  ["У упражнения есть история. Удалить упражнение и все его подходы?", "Harjutusel on ajalugu. Kas kustutada harjutus ja kõik selle seeriad?"],
-  ["Заменить текущие локальные данные импортированным файлом?", "Kas asendada praegused kohalikud andmed imporditud faili andmetega?"],
-  ["Service worker ещё не зарегистрирован.", "Service worker pole veel registreeritud."],
-  ["Новая версия пока не найдена.", "Uut versiooni ei leitud."],
-  ["Не удалось прочитать JSON-файл.", "JSON-faili lugemine ebaõnnestus."],
-  ["Доступна новая версия", "Uus versioon on saadaval"],
-  ["Миграции применяются автоматически", "Andmeuuendused rakenduvad automaatselt"],
-  ["Дни с записанными подходами", "Salvestatud seeriatega päevad"],
-  ["Все записи хранятся локально", "Kõik kirjed talletatakse kohalikult"],
-  ["Примерно в памяти браузера", "Ligikaudne maht brauseri mälus"],
-  ["Разминка не влияет на прогресс.", "Soojendus ei mõjuta arengut."],
-  ["Рабочий подход влияет на прогресс.", "Tööseeria mõjutab arengut."],
-  ["Не влияет на прогресс", "Ei mõjuta arengut"],
-  ["Нужны хотя бы два рабочих подхода в тренировке.", "Treeningus peab olema vähemalt kaks tööseeriat."],
-  ["Насколько проседает серия от первого рабочего подхода к последнему.", "Kui palju langeb tulemus esimesest tööseeriast viimaseni."],
-  ["Сколько километров набрано за сессию.", "Treeningu jooksul läbitud kilomeetrid."],
-  ["Сколько работы сделано за день.", "Päeva jooksul tehtud töö maht."],
-  ["Средняя скорость по времени и дистанции.", "Keskmine kiirus aja ja distantsi põhjal."],
-  ["Та же работа с большим запасом = прогресс.", "Sama töö suurema varuga tähendab arengut."],
-  ["Есть первая кардио-точка. Следующая тренировка даст сравнение скорости, дистанции и времени.", "Esimene kardiotreening on kirjas. Järgmine treening võimaldab võrrelda kiirust, distantsi ja aega."],
-  ["Есть первая точка. Следующая тренировка даст сравнение.", "Esimene tulemus on kirjas. Järgmine treening võimaldab võrrelda."],
-  ["Недостаточно данных для тренда", "Trendi jaoks pole piisavalt andmeid"],
-  ["нужна ещё одна тренировка для сравнения", "võrdlemiseks on vaja veel üht treeningut"],
-  ["Нужна ещё одна тренировка", "Vaja on veel üht treeningut"],
-  ["Нужна ещё одна точка", "Vaja on veel üht tulemust"],
-  ["Недостаточно данных", "Pole piisavalt andmeid"],
-  ["нет корректного сравнения", "sobiv võrdlus puudub"],
-  ["без изменений к прошлой тренировке", "eelmise treeninguga võrreldes muutuseta"],
-  ["без изменений к прошлому разу", "eelmise korraga võrreldes muutuseta"],
-  ["к прошлой тренировке", "võrreldes eelmise treeninguga"],
-  ["к прошлому разу", "võrreldes eelmise korraga"],
-  ["первая тренировка", "esimene treening"],
-  ["Первая точка", "Esimene tulemus"],
-  ["Тренд предварительный", "Trend on esialgne"],
-  ["Нет истории", "Ajalugu puudub"],
-  ["нет истории", "ajalugu puudub"],
-  ["История пока пустая.", "Ajalugu on praegu tühi."],
-  ["В этом месяце тренировок нет.", "Sel kuul treeninguid pole."],
-  ["Упражнение не найдено", "Harjutust ei leitud"],
-  ["Удалённое упражнение", "Kustutatud harjutus"],
-  ["Прошлых рабочих подходов пока нет.", "Varasemaid tööseeriaid veel pole."],
-  ["Прошлых разминочных подходов пока нет.", "Varasemaid soojendusseeriaid veel pole."],
-  ["Введите вес и повторы", "Sisesta raskus ja kordused"],
-  ["Вес должен быть больше 0", "Raskus peab olema suurem kui 0"],
-  ["Повторы должны быть больше 0", "Korduste arv peab olema suurem kui 0"],
-  ["Запас должен быть 0 или больше", "Varu peab olema vähemalt 0"],
-  ["Время должно быть больше 0", "Aeg peab olema suurem kui 0"],
-  ["Дистанция должна быть больше 0", "Distants peab olema suurem kui 0"],
-  ["Редактирование подхода", "Seeria muutmine"],
-  ["Редактирование кардио", "Kardiokirje muutmine"],
-  ["Редактировать упражнение", "Muuda harjutust"],
-  ["Редактировать кардио", "Muuda kardiokirjet"],
-  ["Редактировать подход", "Muuda seeriat"],
-  ["Удалить упражнение", "Kustuta harjutus"],
-  ["Удалить подход", "Kustuta seeria"],
-  ["Удалить запись", "Kustuta kirje"],
-  ["Удалить запись?", "Kas kustutada kirje?"],
-  ["Упражнение обновлено", "Harjutus on uuendatud"],
-  ["Упражнение добавлено", "Harjutus on lisatud"],
-  ["Кардио изменено", "Kardiokirje on muudetud"],
-  ["Кардио записано", "Kardiokirje on salvestatud"],
-  ["Подход изменён", "Seeria on muudetud"],
-  ["Разминка записана", "Soojendus on salvestatud"],
-  ["Подход записан", "Seeria on salvestatud"],
-  ["Запись удалена", "Kirje on kustutatud"],
-  ["Своя картинка", "Oma pilt"],
-  ["Выбрать файл", "Vali fail"],
-  ["Вес вместе со штангой", "Raskus koos kangiga"],
-  ["Запас повторов", "Korduste varu"],
-  ["Настройка тренажёра", "Seadme seadistus"],
-  ["Дистанция за сессию.", "Treeningu distants."],
-  ["Расчётное время на 3000 м по текущему среднему темпу. Ниже = лучше.", "Arvestuslik 3000 m aeg praeguse keskmise tempo põhjal. Väiksem on parem."],
-  ["Лучший e1RM за тренировку.", "Treeningu parim e1RM."],
-  ["Рабочих подходов нет.", "Tööseeriaid pole."],
-  ["Показать разминку", "Näita soojendust"],
-  ["Скрыть разминку", "Peida soojendus"],
-  ["Подставить разминку", "Kasuta soojenduse soovitust"],
-  ["Подставить рабочий", "Kasuta tööseeria soovitust"],
-  ["Повторить последний", "Korda viimast"],
-  ["Лучший прошлый", "Eelmise korra parim"],
-  ["Рабочий запас", "Tööseeria varu"],
-  ["Разминка запас", "Soojenduse varu"],
-  ["Короткий график прогресса", "Lühike arengugraafik"],
-  ["Прогресс упражнения", "Harjutuse areng"],
-  ["Выбор упражнения", "Harjutuse valik"],
-  ["Последние тренировки", "Viimased treeningud"],
-  ["Расчётный максимум", "Arvestuslik maksimum"],
-  ["расч. максимум", "arvestuslik maksimum"],
-  ["Макс. вес", "Suurim raskus"],
-  ["Тяжёлые подходы", "Rasked seeriad"],
-  ["Средний запас", "Keskmine varu"],
-  ["Среди рабочих подходов.", "Tööseeriate hulgas."],
-  ["Без разминки.", "Ilma soojenduseta."],
-  ["Тоннаж", "Kogumaht"],
-  ["Производительность", "Sooritus"],
-  ["Индекс", "Indeks"],
-  ["производительность", "sooritus"],
-  ["Дистанция", "Distants"],
-  ["дистанция", "distants"],
-  ["Скорость", "Kiirus"],
-  ["скорость", "kiirus"],
-  ["Темп", "Tempo"],
-  ["темп", "tempo"],
-  ["Время", "Aeg"],
-  ["времени", "aega"],
-  ["Устойчивость", "Stabiilsus"],
-  ["Пик силы", "Jõu tipp"],
-  ["Объём", "Maht"],
-  ["объём", "maht"],
-  ["Серия", "Seeria"],
-  ["падение", "langus"],
-  ["Сила", "Jõud"],
-  ["Запас", "Varu"],
-  ["запас", "varu"],
-  ["Вывод", "Kokkuvõte"],
-  ["Больше = лучше.", "Suurem on parem."],
-  ["Ниже = быстрее.", "Väiksem on kiirem."],
-  ["ниже = быстрее", "väiksem on kiirem"],
-  ["ниже лучше", "väiksem on parem"],
-  ["меньше лучше", "väiksem on parem"],
-  ["лучший", "parim"],
-  ["История", "Ajalugu"],
-  ["Прогресс", "Areng"],
-  ["Упражнения", "Harjutused"],
-  ["упражнений", "harjutust"],
-  ["Упражнение", "Harjutus"],
-  ["упражнение", "harjutus"],
-  ["Подходы сегодня", "Tänased seeriad"],
-  ["подходов", "seeriat"],
-  ["Подходов", "Seeriaid"],
-  ["подх.", "seeriat"],
-  ["рабочих", "tööseeriat"],
-  ["раб.", "tööseeriat"],
-  ["тяж.", "rasket"],
-  ["трен.", "treeningut"],
-  ["зап.", "kirjet"],
-  ["Сегодня", "Täna"],
-  ["сегодня", "täna"],
-  ["Всего сегодня", "Täna kokku"],
-  ["Открыть день", "Ava päev"],
-  ["Открыть", "Ava"],
-  ["Свернуть", "Sulge"],
-  ["Новое упражнение", "Uus harjutus"],
-  ["Новое", "Uus"],
-  ["Найти упражнение", "Otsi harjutust"],
-  ["В работе", "Kasutatud"],
-  ["Название", "Nimi"],
-  ["Иконка", "Ikoon"],
-  ["Группа", "Rühm"],
-  ["Оборудование", "Varustus"],
-  ["Сохранить изменения", "Salvesta muudatused"],
-  ["Сохранить", "Salvesta"],
-  ["Добавить", "Lisa"],
-  ["Закрыть", "Sulge"],
-  ["Закрыть таймер", "Sulge taimer"],
-  ["Назад", "Tagasi"],
-  ["Править", "Muuda"],
-  ["Другие действия", "Muud toimingud"],
-  ["Динамика", "Muutus"],
-  ["Вес", "Raskus"],
-  ["Повторы", "Kordused"],
-  ["Разминка", "Soojendus"],
-  ["Рабочий", "Tööseeria"],
-  ["Раб.", "Töö"],
-  ["Разм.", "Sooj."],
-  ["Отмена", "Tühista"],
-  ["Записать подход", "Salvesta seeria"],
-  ["Записать кардио", "Salvesta kardio"],
-  ["Записать упражнение", "Salvesta harjutus"],
-  ["Укажите RIR", "Vali RIR"],
-  ["Добавить заметку", "Lisa märkus"],
-  ["Скрыть заметку", "Peida märkus"],
-  ["Общий вес", "Koguraskus"],
-  ["Вес гантели", "Hantli raskus"],
-  ["Вес одной гантели", "Ühe hantli raskus"],
-  ["Введите общий вес двух гантелей", "Sisesta kahe hantli koguraskus"],
-  ["Пара:", "Paar:"],
-  ["шаг пары", "paari samm"],
-  ["шаг", "samm"],
-  ["на сторону", "mõlemale poole"],
-  ["Блины на сторону:", "Kettad ühel poolel:"],
-  ["Вес грифа, кг", "Kangi raskus, kg"],
-  ["гриф", "kang"],
-  ["Введите общий вес", "Sisesta koguraskus"],
-  ["Общий вес меньше веса грифа", "Koguraskus on väiksem kui kangi raskus"],
-  ["Пустой гриф:", "Tühi kang:"],
-  ["Готово", "Valmis"],
-  ["Гантелей в упражнении", "Hantlite arv harjutuses"],
-  ["Минимальный шаг общего веса, кг", "Koguraskuse minimaalne samm, kg"],
-  ["Для пары указывается сумма двух одинаковых гантелей; шаг тоже общий для пары.", "Paari puhul sisesta kahe võrdse hantli summa; ka samm käib paari koguraskuse kohta."],
-  ["Две", "Kaks"],
-  ["Одна", "Üks"],
-  ["Записанных подходов пока нет", "Salvestatud seeriaid veel pole"],
-  ["без прошлого ориентира", "varasem võrdlus puudub"],
-  ["Подставить", "Kasuta"],
-  ["Прошлый №", "Eelmine nr "],
-  ["Минуты", "Minutid"],
-  ["Секунды", "Sekundid"],
-  ["мин разогрев", "min soojendus"],
-  ["мин:сек работы", "tööaeg min:sek"],
-  ["мин", "min"],
-  ["сек", "s"],
-  ["например", "näiteks"],
-  ["Гребля", "Sõudmine"],
-  ["Эллипс: спокойное кардио", "Elliptiline trenažöör: rahulik kardio"],
-  ["Кардио", "Kardio"],
-  ["кардио", "kardio"],
-  ["Жим лёжа", "Lamades surumine"],
-  ["Тяга горизонтального блока", "Istudes plokktõmme"],
-  ["Жим гантелей сидя", "Istudes hantlite surumine"],
-  ["Кроссовер", "Plokkidel lendamine"],
-  ["Трицепс на блоке", "Triitsepsi allasurumine plokil"],
-  ["Присед в смитте", "Kükk Smithi masinal"],
-  ["Румынская тяга", "Rumeenia jõutõmme"],
-  ["Выпады с гантелями", "Väljaasted hantlitega"],
-  ["Тяга вертикального блока", "Ülalt plokktõmme"],
-  ["Пресс", "Kõhulihased"],
-  ["Тяга гантели в наклоне", "Hantlitõmme kummargil"],
-  ["Разведения гантелей в стороны", "Hantlite tõsted külgedele"],
-  ["Бицепс с гантелями", "Biitseps hantlitega"],
-  ["Гребля", "Sõudmine"],
-  ["Жим", "Surumine"],
-  ["Тяга", "Tõmme"],
-  ["Ноги", "Jalad"],
-  ["Кор", "Keretüvi"],
-  ["Другое", "Muu"],
-  ["Штанга", "Kang"],
-  ["Гантели", "Hantlid"],
-  ["Тренажер", "Masin"],
-  ["Блок", "Plokk"],
-  ["Смит", "Smith"],
-  ["Свой вес", "Keharaskus"],
-  ["Установить", "Paigalda"],
-  ["Обновить", "Uuenda"],
-  ["Проверить обновления", "Kontrolli uuendusi"],
-  ["Данные", "Andmed"],
-  ["Версия данных", "Andmeversioon"],
-  ["Дней", "Päevi"],
-  ["Размер", "Maht"],
-  ["Резервная копия", "Varukoopia"],
-  ["Скачать JSON", "Laadi JSON alla"],
-  ["Импорт JSON", "Impordi JSON"],
-  ["Установка", "Paigaldamine"],
-  ["Обновления", "Uuendused"],
-  ["Оффлайн", "Võrguühenduseta"],
-  ["Настр.", "Seaded"],
-  ["Упр.", "Harj."],
-  ["Клавиатура", "Klaviatuur"],
-  ["Скрыть клавиатуру", "Peida klaviatuur"],
-  ["Цифровой ввод", "Numbrisisestus"],
-  ["0, отказ", "0, suutlikkuse piir"],
-  ["0 отказ", "0 piir"],
-  ["1 в запасе", "1 varuks"],
-  ["в запасе", "varuks"],
-  ["много запаса", "palju varu"],
-  ["очень легко", "väga kerge"],
-  ["очень тяжело", "väga raske"],
-  ["тяжело", "raske"],
-  ["средне", "keskmine"],
-  ["легко", "kerge"],
-  ["отказ", "suutlikkuse piir"],
-  ["настройка не указана", "seadistus puudub"],
-  ["настройка", "seadistus"],
-  ["по темпу", "tempo põhjal"],
-  ["за последнюю сессию", "viimase treeningu jooksul"],
-  ["по текущему среднему темпу", "praeguse keskmise tempo põhjal"],
-  ["с историей", "ajalooga"],
-  ["Нет данных.", "Andmed puuduvad."],
-  ["нет рабочих", "tööseeriaid pole"],
-  ["КБ", "KB"],
-  ["кг×повт", "kg×kord"],
-  ["кг", "kg"],
-  ["км/ч", "km/h"],
-  ["км", "km"],
-  [" м", " m"],
-  ["Текущий язык: эстонский", "Praegune keel: eesti"],
-  ["Текущий язык: русский", "Praegune keel: vene"],
-  ["Найти упражнение", "Otsi harjutust"],
-  ["темп последней", "viimase treeningu tempo"],
-  ["Расч. максимум", "Arvestuslik maksimum"],
-  ["Расч. максимум: последние 2 тренировки", "Arvestuslik maksimum: 2 viimast treeningut"],
-  ["Индекс: последние 2 тренировки", "Indeks: 2 viimast treeningut"],
-  ["Для сравнения нужны 2 тренировки", "Võrdlemiseks on vaja 2 treeningut"],
-  ["Пока записана 1 тренировка", "Praegu on salvestatud 1 treening"],
-  ["Истории пока нет", "Ajalugu veel puudub"],
-  ["Сравнение появится после следующей тренировки", "Võrdlus ilmub pärast järgmist treeningut"],
-  ["Сравнение появится после второй тренировки", "Võrdlus ilmub pärast teist treeningut"],
-  ["разница", "erinevus"],
-  ["3000 м тест", "3000 m test"],
-  ["Заслонка 9", "Siibri asend 9"],
-  ["В прошлой тренировке было только", "Eelmisel treeningul oli ainult"],
-  ["разм. подх.", "soojendusseeriat."],
-  ["раб. подх.", "tööseeriat."],
-  ["Разминка №", "Soojendus nr "],
-  ["Прошлая разминка №", "Eelmine soojendus nr "],
-  ["Прошлый рабочий №", "Eelmine tööseeria nr "],
-  ["новая и не влияет на прогресс.", "on uus ega mõjuta arengut."],
-  ["новый, сравнение не строю.", "on uus, seega võrdlust ei kuvata."],
-  ["e1RM не считается: reps+RIR > 15", "e1RM-i ei arvutata: reps+RIR > 15"],
-  ["e1RM не считается: reps + RIR > 15", "e1RM-i ei arvutata: reps + RIR > 15"],
-  ["e1RM не считается: reps+RIR &gt; 15", "e1RM-i ei arvutata: reps+RIR &gt; 15"],
-  ["№", "nr "],
-  ["Запишите хотя бы один подход.", "Salvesta vähemalt üks seeria."],
-  ["Подробнее", "Vaata lähemalt"],
-  ["Тренд считается по истории упражнения.", "Trend arvutatakse harjutuse ajaloo põhjal."],
-  ["Есть первая точка. Следующая тренировка даст сравнение силы, тяжёлых подходов, тоннажа и запаса.", "Esimene tulemus on kirjas. Järgmine treening võimaldab võrrelda jõudu, raskeid seeriaid, kogumahtu ja varu."],
-  ["Сила выросла:", "Jõud kasvas:"],
-  ["Расчётный максимум снизился на", "Arvestuslik maksimum vähenes"],
-  ["Это может быть усталость, меньший запас или обычное колебание.", "Põhjuseks võib olla väsimus, väiksem varu või tavapärane kõikumine."],
-  ["Расчётный максимум почти не изменился.", "Arvestuslik maksimum jäi peaaegu samaks."],
-  ["Для корректного сравнения силы пока не хватает валидных подходов.", "Jõu korrektseks võrdlemiseks pole veel piisavalt sobivaid seeriaid."],
-  ["Качественный объём вырос:", "Kvaliteetne maht kasvas:"],
-  ["Тяжёлых подходов меньше:", "Raskeid seeriaid oli vähem:"],
-  ["Тоннаж вырос на", "Kogumaht kasvas"],
-  ["Тоннаж ниже на", "Kogumaht vähenes"],
-  ["Средний запас снизился до", "Keskmine varu vähenes tasemele"],
-  ["работа стала ближе к отказу.", "töö jõudis suutlikkuse piirile lähemale."],
-  ["Средний запас вырос до", "Keskmine varu kasvas tasemele"],
-  ["тренировка была дальше от отказа.", "treening jäi suutlikkuse piirist kaugemale."],
-  ["Вывод предварительный: истории пока мало.", "Kokkuvõte on esialgne, sest ajalugu on veel vähe."],
-  ["e1RM: ", "e1RM: "],
-  ["тяжёлые:", "rasked seeriad:"],
-  ["тоннаж:", "kogumaht:"],
-  ["Рабочие подходы с запасом 0–3.", "Tööseeriad varuga 0–3."],
-  ["Меньше = ближе к отказу.", "Väiksem tähendab suutlikkuse piirile lähemal."],
-  ["Первая точка по гребле:", "Esimene sõudmistulemus:"],
-  [" по этому темпу", " selle tempo põhjal"],
-  [" за ", " ajaga "],
-  ["средний темп", "keskmine tempo"],
-  ["Сравнение появится после следующей тренировки.", "Võrdlus ilmub pärast järgmist treeningut."],
-  ["Производительность почти не изменилась.", "Sooritus jäi peaaegu samaks."],
-  ["Производительность выросла на", "Sooritus kasvas"],
-  ["Производительность снизилась на", "Sooritus vähenes"],
-  ["Темп улучшился на", "Tempo paranes"],
-  ["Темп стал медленнее на", "Tempo aeglustus"],
-  ["Темп почти не изменился.", "Tempo jäi peaaegu samaks."],
-  ["Дистанция выросла на", "Distants suurenes"],
-  ["Дистанция стала меньше на", "Distants vähenes"],
-  ["Расчётные 3000 м быстрее на", "Arvestuslik 3000 m aeg paranes"],
-  ["Расчётные 3000 м медленнее на", "Arvestuslik 3000 m aeg halvenes"],
-  ["Тренд предварительный: всего 2 тренировки.", "Trend on esialgne: treeninguid on ainult kaks."],
-  ["Условный индекс: больше = лучше. Учитывает дистанцию и среднюю скорость.", "Võrdlusindeks: suurem on parem. Arvestab distantsi ja keskmist kiirust."],
-  ["лучший чистый 1ПМ", "parim puhas 1RM"],
-  ["рабочие кг×повт", "töömaht kg×kord"],
-  ["средний RIR 0-10", "keskmine RIR 0–10"],
-  ["эквивалент по темпу", "tempo põhjal arvutatud tulemus"],
-  ["падение меньше = лучше", "väiksem langus on parem"],
-  ["расчётный максимум", "arvestuslik maksimum"],
-  ["упр.", "harj."],
-  ["пик", "tipp"],
-  ["1ПМ", "1RM"],
-  ["средняя", "keskmine"],
-  ["рабочие подходы", "tööseeriad"],
-  ["средняя скорость выше", "keskmine kiirus on suurem"],
-  ["средняя скорость ниже", "keskmine kiirus on väiksem"],
-  ["дистанция выше", "distants on pikem"],
-  ["дистанция ниже", "distants on lühem"],
-  ["времени больше", "aega kulus rohkem"],
-  ["времени меньше", "aega kulus vähem"],
-  ["производительность выросла", "sooritus paranes"],
-  ["производительность снизилась", "sooritus halvenes"],
-  ["объём выше", "maht on suurem"],
-  ["объём ниже", "maht on väiksem"],
-  ["запаса больше", "varu on suurem"],
-  ["запаса меньше", "varu on väiksem"],
-  ["Продолжить сегодня", "Jätka tänast treeningut"],
-  ["Избранное", "Lemmikud"],
-  ["Недавние", "Hiljutised"],
-  ["Результаты поиска", "Otsingutulemused"],
-  ["Все упражнения", "Kõik harjutused"],
-  ["Добавить в избранное", "Lisa lemmikutesse"],
-  ["Убрать из избранного", "Eemalda lemmikutest"],
-  ["Сегодня также", "Täna veel"],
-  ["Тип подхода", "Seeria tüüp"],
-  ["Первый подход этого упражнения", "Selle harjutuse esimene seeria"],
-  ["Повторить последний", "Korda viimast"],
-  ["Другие варианты", "Muud variandid"],
-  ["Тренер", "Treener"],
-  ["Настройки тренера", "Treeneri seaded"],
-  ["Минимальный шаг веса, кг", "Väikseim raskuse samm, kg"],
-  ["Нижняя граница повторений", "Korduste alumine piir"],
-  ["Верхняя граница повторений", "Korduste ülemine piir"],
-  ["Используется только для локальных рекомендаций силовых подходов.", "Kasutatakse ainult jõuseeriate kohalike soovituste jaoks."],
-  ["Скрыть варианты", "Peida variandid"],
-  ["Коснитесь, чтобы подставить", "Puuduta väärtuste kasutamiseks"],
-  ["Подставить прошлую разминку", "Kasuta eelmist soojendusseeriat"],
-  ["Подставить прошлый рабочий подход", "Kasuta eelmist tööseeriat"],
-  ["Лучший прошлый", "Eelmise treeningu parim"],
-  ["Прошлая тренировка — нажмите, чтобы подставить", "Eelmine treening — puuduta väärtuste kasutamiseks"],
-  ["Прошлой тренировки пока нет.", "Eelmist treeningut veel pole."],
-  ["Скрыть 6–10", "Peida 6–10"],
-  ["Что такое RIR?", "Mis on RIR?"],
-  ["повторов в запасе", "kordust varuks"],
-  ["Рабочие подходы прошлой тренировки", "Eelmise treeningu tööseeriad"],
-  ["Прошлая тренировка", "Eelmine treening"],
-  ["Сколько повторений можно было бы сделать дополнительно. 0 — отказ, 3 — осталось примерно три повтора.", "Mitu kordust oleksid suutnud veel teha. 0 — suutlikkuse piir, 3 — varuks jäi umbes kolm kordust."],
-  ["Заметка", "Märkus"],
-  ["необязательно", "valikuline"],
-  ["Например: техника, самочувствие, высота сиденья", "Näiteks tehnika, enesetunne või istme kõrgus"],
-  ["Например: самочувствие или настройка", "Näiteks enesetunne või seadistus"],
-  ["Последнее действие отменено", "Viimane toiming võeti tagasi"],
-  ["Отменить", "Võta tagasi"],
-  ["Отдых закончен", "Puhkeaeg on läbi"],
-  ["Отдых", "Puhkus"],
-  ["Открыть календарь", "Ava kalender"],
-  ["Скрыть календарь", "Peida kalender"],
-  ["Быстрый доступ", "Kiirvaade"],
-  ["Заметка к дню", "Päeva märkus"],
-  ["Как прошла тренировка?", "Kuidas treening läks?"],
-  ["Настройки", "Seaded"],
-  ["Приложение", "Rakendus"],
-  ["Язык", "Keel"],
-  ["Текущий язык приложения", "Rakenduse praegune keel"],
-  ["Таймер отдыха", "Puhkuse taimer"],
-  ["Запускается после каждого силового подхода", "Käivitub pärast iga jõuseeriat"],
-  ["Длительность отдыха", "Puhkuse kestus"],
-  ["О приложении", "Rakendusest"],
-  ["Хранилище, PWA и технические данные", "Salvestusruum, PWA ja tehnilised andmed"],
-  ["С прошлого раза", "Võrreldes eelmise korraga"],
-  ["Средний RIR", "Keskmine RIR"],
-  ["Тяжёлые", "Rasked seeriad"],
-  ["Что это значит?", "Mida see tähendab?"],
-  ["Скрыть объяснение", "Peida selgitus"],
-  ["Это первая тренировка упражнения. Сравнение появится после следующей.", "See on harjutuse esimene treening. Võrdlus ilmub pärast järgmist."],
-  ["последние", "viimased"],
-  ["Пн", "E"], ["Вт", "T"], ["Ср", "K"], ["Чт", "N"], ["Пт", "R"], ["Сб", "L"], ["Вс", "P"]
-];
 const sortedEstonianPhrases = estonianPhrases.slice().sort(([a], [b]) => b.length - a.length);
 
+const exactEstonian = new Map(estonianPhrases);
+const localizedCache = new Map();
+
+// New copy is written in both languages in place; the phrase table above
+// remains for the original Russian strings.
+function tr(ru, et) {
+  return currentLanguage === "et" ? et : ru;
+}
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+// Seed exercises have a translation; anything the user typed is shown verbatim.
+function displayName(exercise) {
+  const name = exercise?.name || "Удалённое упражнение";
+  return currentLanguage === "et" ? exactEstonian.get(name) || name : name;
+}
+
+function nameHtml(exercise) {
+  return `<bdi data-user>${esc(displayName(exercise))}</bdi>`;
+}
+
 function localizeText(value) {
-  if (currentLanguage !== "et" || value == null) return String(value ?? "");
-  return sortedEstonianPhrases.reduce((text, [source, target]) => text.split(source).join(target), String(value));
+  const source = String(value ?? "");
+  if (currentLanguage !== "et" || !/[А-яЁё№]/.test(source)) return source;
+  if (!localizedCache.has(source)) {
+    if (localizedCache.size > 2000) localizedCache.clear();
+    localizedCache.set(source, sortedEstonianPhrases.reduce((text, [from, to]) => text.split(from).join(to), source));
+  }
+  return localizedCache.get(source);
 }
 
 function localizeUi(root) {
   if (currentLanguage !== "et") return;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node;
-  while ((node = walker.nextNode())) node.nodeValue = localizeText(node.nodeValue);
-  root.querySelectorAll("[placeholder], [aria-label], [title]").forEach((element) => {
-    ["placeholder", "aria-label", "title"].forEach((attribute) => {
+  while ((node = walker.nextNode())) {
+    // Never touch what the user wrote: names, notes, machine settings.
+    if (!node.parentElement?.closest("[data-user], textarea")) node.nodeValue = localizeText(node.nodeValue);
+  }
+  root.querySelectorAll("[placeholder], [aria-label], [title], [data-detail]").forEach((element) => {
+    ["placeholder", "aria-label", "title", "data-detail"].forEach((attribute) => {
       if (element.hasAttribute(attribute)) element.setAttribute(attribute, localizeText(element.getAttribute(attribute)));
     });
   });
@@ -533,19 +109,24 @@ const seedExercises = [
   ["Гребля", "cardio", "cardio", "🚣"]
 ];
 
+let deferredInstallPrompt = null;
+let storageFailed = false;
+let recoveredBadData = false;
 let state = loadState();
 let route = { name: "home" };
 let draftSet = { weight: "", reps: "8", reserve: "", warmup: false };
 let draftCardio = { minutes: "", seconds: "", distanceM: "", setting: "" };
 let exerciseFormOpen = false;
-let chartRefs = [];
 let activeSetField = "weight";
 let keypadOpen = false;
-let strengthDraftDirty = false;
-let pendingSuggestionType = null;
 let formError = "";
 let nativeKeyboard = false;
 let editingSetId = null;
+let editDraft = null;
+let homeFilter = "mine";
+let keypadFresh = false;
+let coachContext = null;
+let wakeLock = null;
 let editingReturnRoute = null;
 let editingExerciseId = null;
 let lastTouchedSetId = null;
@@ -554,19 +135,13 @@ let serviceWorkerRegistration = null;
 let historyCursor = new Date();
 let activeHistoryDay = dayKey(Date.now());
 let expandedHistoryExercises = new Set();
-let expandedExerciseGroups = new Set(["active"]);
 let exerciseSearchQuery = "";
 let progressChartTab = "strength";
-let cardioProgressTab = "performance";
-let expandedProgressWarmups = new Set();
-let chartTooltip = null;
 let toast = null;
 let toastTimer = null;
-let strengthOptionsOpen = false;
 let exerciseMenuOpen = false;
 let coachSheetOpen = false;
 let coachRecommendation = null;
-let rirHelpOpen = false;
 let historyCalendarOpen = false;
 let settingsTechnicalOpen = false;
 let progressExplanationOpen = false;
@@ -575,22 +150,23 @@ let noteOpen = false;
 let undoRecord = null;
 let undoTimer = null;
 let restTimerEnd = null;
+let restTimerTotal = 90;
 let restTimerTick = null;
 const exerciseDrafts = new Map();
 let routeTransition = "";
-
-function uid() {
-  return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
 
 function loadState() {
   const raw = localStorage.getItem(STORAGE_KEY);
   if (raw) {
     try {
       const parsed = JSON.parse(raw);
-      return migrateState(parsed);
-    } catch {
+      return migrateState(parsed, { language: currentLanguage });
+    } catch (error) {
+      // Keep the unreadable data: Settings offers it as a download.
+      console.error(error);
+      localStorage.setItem(RECOVERY_KEY, raw);
       localStorage.removeItem(STORAGE_KEY);
+      recoveredBadData = true;
     }
   }
   const now = Date.now();
@@ -608,145 +184,62 @@ function loadState() {
     sets: [],
     dayNotes: {},
     settings: { unit: "кг", language: currentLanguage, favoriteExerciseIds: [], restTimerEnabled: false, restTimerSeconds: 90 }
-  });
-}
-
-function migrateState(input) {
-  const previousDataVersion = Number(input.schemaVersion) || 1;
-  const migrated = {
-    schemaVersion: DATA_VERSION,
-    exercises: [],
-    sets: [],
-    dayNotes: {},
-    settings: { unit: "кг", autoUpdateCheck: true, language: currentLanguage, favoriteExerciseIds: [], restTimerEnabled: false, restTimerSeconds: 90 },
-    ...input
-  };
-  migrated.schemaVersion = DATA_VERSION;
-  migrated.settings = { unit: "кг", autoUpdateCheck: true, language: currentLanguage, favoriteExerciseIds: [], restTimerEnabled: false, restTimerSeconds: 90, ...(input.settings || {}) };
-  migrated.settings.favoriteExerciseIds = Array.isArray(migrated.settings.favoriteExerciseIds) ? migrated.settings.favoriteExerciseIds : [];
-  migrated.settings.restTimerSeconds = Math.max(15, Math.min(600, Number(migrated.settings.restTimerSeconds) || 90));
-  migrated.dayNotes = input.dayNotes && typeof input.dayNotes === "object" ? input.dayNotes : {};
-  if (!localStorage.getItem(LANGUAGE_KEY) && ["et", "ru"].includes(migrated.settings.language)) {
-    currentLanguage = migrated.settings.language;
-  }
-  migrated.exercises = (input.exercises || []).map((exercise) => {
-    const name = exercise.name === "Гребля 3000 м" ? "Гребля" : exercise.name || "Упражнение";
-    const equipmentType = exercise.equipmentType || "other";
-    const dumbbellCount = equipmentType === "dumbbell"
-      ? Math.max(1, Math.min(2, Math.round(Number(exercise.dumbbellCount) || defaultDumbbellCount(name))))
-      : 1;
-    let weightIncrement = Math.max(0.25, Number(exercise.weightIncrement) || defaultWeightIncrement(equipmentType, dumbbellCount));
-    // Before v8 dumbbell entries represented one hand. Paired exercises now use
-    // total external load, so both the historical load and its step scale by two.
-    if (previousDataVersion < 8 && equipmentType === "dumbbell" && dumbbellCount === 2) {
-      weightIncrement *= 2;
-    }
-    return {
-      id: exercise.id || uid(),
-      name,
-      category: exercise.category || "other",
-      equipmentType,
-      dumbbellCount,
-      barWeight: ["barbell", "smith"].includes(equipmentType)
-        ? exercise.barWeight != null && Number.isFinite(Number(exercise.barWeight)) ? Math.max(0, Number(exercise.barWeight)) : 20
-        : 0,
-      icon: exercise.icon || "🏋️",
-      image: exercise.image || "",
-      weightIncrement,
-      coachRepMin: Math.max(1, Math.round(Number(exercise.coachRepMin) || 8)),
-      coachRepMax: Math.max(
-        Math.max(1, Math.round(Number(exercise.coachRepMin) || 8)),
-        Math.round(Number(exercise.coachRepMax) || 12)
-      ),
-      createdAt: exercise.createdAt || Date.now()
-    };
-  });
-  if (!migrated.exercises.some((exercise) => isRowingExercise(exercise))) {
-    migrated.exercises.push({
-      id: uid(),
-      name: "Гребля",
-      category: "cardio",
-      equipmentType: "cardio",
-      dumbbellCount: 1,
-      barWeight: 0,
-      icon: "🚣",
-      image: "",
-      weightIncrement: defaultWeightIncrement("cardio"),
-      coachRepMin: 8,
-      coachRepMax: 12,
-      createdAt: Date.now()
-    });
-  }
-  migrated.sets = (input.sets || [])
-    .filter((set) => {
-      const cardio = set.type === "cardio" || set.durationSec != null || set.distanceM != null || set.durationMin != null || set.distanceKm != null;
-      const strength = Number.isFinite(Number(set.weight)) && Number.isFinite(Number(set.reps));
-      return set.exerciseId && (cardio || strength);
-    })
-    .map((set) => {
-      if (set.type === "cardio" || set.durationSec != null || set.distanceM != null || set.durationMin != null || set.distanceKm != null) {
-        const durationSec = set.durationSec != null
-          ? Number(set.durationSec)
-          : (Number(set.durationMin) || 0) * 60;
-        const distanceM = set.distanceM != null
-          ? Number(set.distanceM)
-          : (Number(set.distanceKm) || 0) * 1000;
-        const next = {
-          id: set.id || uid(),
-          type: "cardio",
-          exerciseId: set.exerciseId,
-          durationSec: Math.max(0, Math.round(Number.isFinite(durationSec) ? durationSec : 0)),
-          distanceM: Math.max(0, Math.round(Number.isFinite(distanceM) ? distanceM : 0)),
-          setting: set.setting != null ? String(set.setting) : "",
-          note: set.note != null ? String(set.note) : "",
-          createdAt: set.createdAt || Date.now()
-        };
-        if (set.updatedAt) next.updatedAt = set.updatedAt;
-        return next;
-      }
-      const reserve = set.reserve != null ? Number(set.reserve) : reserveValue(set);
-      const exercise = migrated.exercises.find((item) => item.id === set.exerciseId);
-      const legacyPairMultiplier = previousDataVersion < 8 && exercise?.equipmentType === "dumbbell" && exerciseDumbbellCount(exercise) === 2 ? 2 : 1;
-      const next = {
-        id: set.id || uid(),
-        type: "strength",
-        exerciseId: set.exerciseId,
-        weight: Number(set.weight) * legacyPairMultiplier,
-        reps: Number(set.reps),
-        reserve: Math.max(0, Math.min(10, Number.isFinite(reserve) ? reserve : 0)),
-        warmup: Boolean(set.warmup),
-        note: set.note != null ? String(set.note) : "",
-        createdAt: set.createdAt || Date.now()
-      };
-      if (set.updatedAt) next.updatedAt = set.updatedAt;
-      return next;
-    });
-  return migrated;
+  }, { language: currentLanguage });
 }
 
 function saveState() {
   state.settings.language = currentLanguage;
-  localStorage.setItem(LANGUAGE_KEY, currentLanguage);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  try {
+    localStorage.setItem(LANGUAGE_KEY, currentLanguage);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    storageFailed = false;
+  } catch (error) {
+    // The data stays in memory, so the warning can still offer a download.
+    console.error(error);
+    storageFailed = true;
+  }
+  return !storageFailed;
+}
+
+// Android may close the app between sets. Remember the open exercise, unsaved
+// input and the rest timer for a few hours.
+function saveSession() {
+  rememberCurrentExerciseDraft();
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({
+      savedAt: Date.now(),
+      exerciseId: route.name === "exercise" && !editingSetId ? route.id : null,
+      drafts: [...exerciseDrafts],
+      restTimerEnd,
+      restTimerTotal
+    }));
+  } catch {
+    // Losing a draft is acceptable; saveState reports real storage problems.
+  }
+}
+
+function restoreSession() {
+  let session;
+  try {
+    session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+  } catch {
+    return;
+  }
+  if (!session || Date.now() - session.savedAt > SESSION_MAX_AGE_MS || dayKey(session.savedAt) !== dayKey(Date.now())) return;
+  (Array.isArray(session.drafts) ? session.drafts : []).forEach(([id, draft]) => {
+    if (state.exercises.some((exercise) => exercise.id === id) && draft?.values) exerciseDrafts.set(id, draft);
+  });
+  if (session.restTimerEnd > Date.now()) runRestTimer(session.restTimerEnd, session.restTimerTotal);
+  if (state.exercises.some((exercise) => exercise.id === session.exerciseId)) setRoute({ name: "exercise", id: session.exerciseId });
 }
 
 function rememberCurrentExerciseDraft() {
   if (route.name !== "exercise" || editingSetId) return;
   const form = document.querySelector("[data-form='set']");
-  if (!form) return;
-  if (form.dataset.kind === "strength") {
-    rememberStrengthForm(form);
-    exerciseDrafts.set(route.id, { kind: "strength", values: { ...draftSet }, note: draftNote });
-    return;
-  }
-  draftCardio = {
-    minutes: form.elements.minutes?.value || "",
-    seconds: form.elements.seconds?.value || "",
-    distanceM: form.elements.distanceM?.value || "",
-    setting: form.elements.setting?.value || ""
-  };
-  draftNote = form.elements.note?.value || "";
-  exerciseDrafts.set(route.id, { kind: "cardio", values: { ...draftCardio }, note: draftNote });
+  if (!form || form.dataset.id !== route.id) return;
+  captureForm();
+  const cardio = form.dataset.kind === "cardio";
+  exerciseDrafts.set(route.id, { kind: form.dataset.kind, values: { ...(cardio ? draftCardio : draftSet) }, note: draftNote });
 }
 
 function restoreExerciseDraft(exerciseId) {
@@ -776,21 +269,20 @@ function setRoute(next, { historyMode = "push", scrollY = 0 } = {}) {
   if (next.name === "exercise" && !sameRoute(previous, next)) {
     noteOpen = false;
     exerciseMenuOpen = false;
-    strengthOptionsOpen = false;
+    keypadOpen = false;
+    formError = "";
     if (!editingSetId) restoreExerciseDraft(next.id);
   }
   route = next;
-  if (next.name === "home") expandedExerciseGroups = new Set();
   if (next.name !== "exercise") {
     editingSetId = null;
+    editDraft = null;
     editingReturnRoute = null;
     keypadOpen = false;
     formError = "";
-    strengthOptionsOpen = false;
     exerciseMenuOpen = false;
     coachSheetOpen = false;
     coachRecommendation = null;
-    rirHelpOpen = false;
   }
   if (historyMode !== "none") {
     window.history.replaceState({ ...(window.history.state || {}), trainingLogRoute: previous, scrollY: window.scrollY }, "");
@@ -800,6 +292,7 @@ function setRoute(next, { historyMode = "push", scrollY = 0 } = {}) {
   }
   routeTransition = sameRoute(previous, next) ? "" : historyMode === "none" ? "back" : "forward";
   render();
+  updateWakeLock();
   window.requestAnimationFrame(() => window.scrollTo({ top: scrollY, behavior: "instant" }));
 }
 
@@ -807,26 +300,31 @@ function label(list, key) {
   return list.find(([value]) => value === key)?.[1] || "Другое";
 }
 
-function formatWeight(value) {
-  return Number.isInteger(value) ? `${value}` : value.toFixed(1).replace(".", ",");
+// Exact load as entered: micro plates give quarter kilograms.
+function formatLoad(value) {
+  return String(Math.round((Number(value) || 0) * 100) / 100).replace(".", ",");
 }
 
-function formatDateTime(ts) {
-  return new Intl.DateTimeFormat(currentLanguage === "et" ? "et-EE" : "ru-RU", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(new Date(ts));
+function parseLoad(value) {
+  const text = String(value ?? "").trim().replace(",", ".");
+  return text === "" ? NaN : Number(text);
+}
+
+function localDateTime(ts) {
+  const d = new Date(ts);
+  return `${dayKey(ts)}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function formatWeight(value) {
+  return String(Math.round(value * 10) / 10).replace(".", ",");
 }
 
 function formatDate(ts) {
-  return new Intl.DateTimeFormat(currentLanguage === "et" ? "et-EE" : "ru-RU", { day: "2-digit", month: "2-digit" }).format(new Date(ts));
-}
-
-function dayKey(ts) {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return new Intl.DateTimeFormat(currentLanguage === "et" ? "et-EE" : "ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    ...(new Date(ts).getFullYear() === new Date().getFullYear() ? {} : { year: "2-digit" })
+  }).format(new Date(ts));
 }
 
 function monthKey(date) {
@@ -841,25 +339,6 @@ function shiftMonth(date, delta) {
   return new Date(date.getFullYear(), date.getMonth() + delta, 1);
 }
 
-function e1rm(set) {
-  return set.weight * (1 + set.reps / 30);
-}
-
-function estimatedE1rm(set) {
-  return set.weight * (1 + (set.reps + reserveValue(set)) / 30);
-}
-
-function validE1rmSet(set) {
-  return (
-    set?.type === "strength" &&
-    !set.warmup &&
-    Number(set.weight) > 0 &&
-    Number(set.reps) > 0 &&
-    reserveValue(set) >= 0 &&
-    set.reps + reserveValue(set) <= 15
-  );
-}
-
 function isCardioExercise(exercise) {
   return exercise?.category === "cardio" || exercise?.equipmentType === "cardio";
 }
@@ -868,76 +347,28 @@ function isCardioSet(set) {
   return set?.type === "cardio" || set?.durationSec != null || set?.distanceM != null || set?.durationMin != null || set?.distanceKm != null;
 }
 
-function isRowingExercise(exercise) {
-  return /греб|гребл|row/i.test(exercise?.name || "");
-}
-
 function isEllipticalExercise(exercise) {
   return /эллип|ellipt/i.test(exercise?.name || "");
-}
-
-function defaultDumbbellCount(name = "") {
-  return /тяга гантели|one[- ]arm|single[- ]arm/i.test(name) ? 1 : 2;
-}
-
-function exerciseDumbbellCount(exercise) {
-  if (exercise?.equipmentType !== "dumbbell") return 1;
-  return Math.max(1, Math.min(2, Math.round(Number(exercise.dumbbellCount) || defaultDumbbellCount(exercise.name))));
 }
 
 function strengthWeightHint(exercise, weight) {
   if (["barbell", "smith"].includes(exercise?.equipmentType)) {
     const total = Number(String(weight || "").replace(",", "."));
     const barWeight = Math.max(0, Number(exercise.barWeight) || 0);
-    if (!Number.isFinite(total) || total <= 0) return `Введите общий вес · гриф ${formatExactWeight(barWeight)} кг`;
+    if (!Number.isFinite(total) || total <= 0) return `Введите общий вес · гриф ${formatLoad(barWeight)} кг`;
     const platesPerSide = (total - barWeight) / 2;
-    if (platesPerSide < 0) return `Общий вес меньше веса грифа ${formatExactWeight(barWeight)} кг`;
-    if (platesPerSide === 0) return `Пустой гриф: ${formatExactWeight(barWeight)} кг`;
-    return `Блины на сторону: ${formatExactWeight(platesPerSide)} кг · гриф ${formatExactWeight(barWeight)} кг`;
+    if (platesPerSide < 0) return `Общий вес меньше веса грифа ${formatLoad(barWeight)} кг`;
+    if (platesPerSide === 0) return `Пустой гриф: ${formatLoad(barWeight)} кг`;
+    return `Блины на сторону: ${formatLoad(platesPerSide)} кг · гриф ${formatLoad(barWeight)} кг`;
   }
   if (exercise?.equipmentType !== "dumbbell") return "";
   const count = exerciseDumbbellCount(exercise);
   const step = exerciseCoachDefaults(exercise).increment;
   const total = Number(String(weight || "").replace(",", "."));
-  if (count === 1) return `Вес одной гантели · шаг ±${formatWeight(step)} кг`;
-  if (!Number.isFinite(total) || total <= 0) return `Введите общий вес двух гантелей · шаг пары ±${formatWeight(step)} кг`;
+  if (count === 1) return `Вес одной гантели · шаг ±${formatLoad(step)} кг`;
+  if (!Number.isFinite(total) || total <= 0) return `Введите общий вес двух гантелей · шаг пары ±${formatLoad(step)} кг`;
   const each = total / 2;
-  return `Пара: ${formatWeight(each)} + ${formatWeight(each)} = ${formatWeight(total)} кг · шаг ±${formatWeight(step)} кг`;
-}
-
-function formatExactWeight(value) {
-  const number = Number(value) || 0;
-  return new Intl.NumberFormat(currentLanguage === "et" ? "et-EE" : "ru-RU", {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2
-  }).format(number);
-}
-
-function reserveValue(set) {
-  if (set.reserve != null) return set.reserve;
-  if (set.effort == null) return 0;
-  return Math.max(0, Math.min(10, 10 - set.effort));
-}
-
-function reserveName(value) {
-  if (value <= 0) return "0, отказ";
-  if (value <= 1) return "1 в запасе";
-  if (value <= 3) return `${value} в запасе`;
-  if (value <= 6) return "много запаса";
-  return "очень легко";
-}
-
-function reserveColor(value) {
-  const hue = 6 + Math.max(0, Math.min(10, value)) * 13;
-  return `hsl(${hue} 52% 58%)`;
-}
-
-function adjustedScore(set) {
-  if (isCardioSet(set)) return cardioScore(set);
-  const base = e1rm(set);
-  const reserveBonus = 1 + Math.min(6, Math.max(0, reserveValue(set))) * 0.012;
-  const warmupPenalty = set.warmup ? 0.72 : 1;
-  return base * reserveBonus * warmupPenalty;
+  return `Пара: ${formatLoad(each)} + ${formatLoad(each)} = ${formatLoad(total)} кг · шаг ±${formatLoad(step)} кг`;
 }
 
 function cardioDurationSec(set) {
@@ -958,12 +389,6 @@ function cardioSpeed(set) {
   const durationSec = cardioDurationSec(set);
   const distanceKm = cardioDistanceKm(set);
   return durationSec > 0 ? distanceKm / durationSec * 3600 : 0;
-}
-
-function cardioPace(set) {
-  const distanceKm = cardioDistanceKm(set);
-  const durationSec = cardioDurationSec(set);
-  return distanceKm > 0 ? durationSec / distanceKm : null;
 }
 
 function cardioScore(set) {
@@ -990,50 +415,10 @@ function formatDistanceKm(value) {
   return `${formatWeight(Number(value) || 0)} км`;
 }
 
-function formatPace(secondsPerKm) {
-  if (secondsPerKm == null || !Number.isFinite(secondsPerKm)) return "—";
-  const safe = Math.max(0, Math.round(secondsPerKm));
-  const minutes = Math.floor(safe / 60);
-  const seconds = safe % 60;
-  return `${minutes}:${String(seconds).padStart(2, "0")} /км`;
-}
-
 function rowingSplit500(setOrSession) {
   const durationSec = cardioDurationSec(setOrSession);
   const distanceM = cardioDistanceM(setOrSession);
   return durationSec > 0 && distanceM > 0 ? durationSec * 500 / distanceM : null;
-}
-
-function row3000Equivalent(setOrSession) {
-  const durationSec = cardioDurationSec(setOrSession);
-  const distanceM = cardioDistanceM(setOrSession);
-  return durationSec > 0 && distanceM > 0 ? durationSec * 3000 / distanceM : null;
-}
-
-function performanceDeltaText(last, previous) {
-  if (!last) return "Недостаточно данных";
-  if (!previous) return "нужна ещё одна тренировка для сравнения";
-  const delta = last.performanceScore - previous.performanceScore;
-  if (Math.abs(delta) < 0.05) return "без изменений к прошлому разу";
-  return `${delta > 0 ? "+" : "−"}${formatWeight(Math.abs(delta))} к прошлому разу`;
-}
-
-function deltaClass(delta, lowerIsBetter = false) {
-  if (delta == null || Math.abs(delta) < 0.05) return "";
-  const improved = lowerIsBetter ? delta < 0 : delta > 0;
-  return improved ? "good" : "bad";
-}
-
-function rowing3000Label(setOrSession) {
-  const distanceM = cardioDistanceM(setOrSession);
-  const equivalent = row3000Equivalent(setOrSession);
-  if (equivalent == null) return "3000 м: —";
-  const exact = Math.abs(distanceM - 3000) < 1;
-  return `${exact ? "3000 м" : "3000 м по темпу"}: ${formatDuration(equivalent)}`;
-}
-
-function rowNormsText() {
-  return "Нормы из Android: муж. 18-29 13:30, 30-39 14:00, 40-49 14:30, 50+ 15:00; жен. 15:00.";
 }
 
 function setsForExercise(exerciseId) {
@@ -1121,6 +506,7 @@ function sessionMetrics(items) {
     tonnage,
     pureE1rm,
     bestSessionE1RM,
+    maxReps: work.length ? Math.max(...work.map((set) => set.reps)) : 0,
     maxWorkingWeight,
     hardSets,
     score,
@@ -1142,14 +528,6 @@ function progressForExercise(exerciseId) {
   return groupSetsByWorkout(setsForExercise(exerciseId))
     .map(sessionMetrics)
     .filter((session) => session.type === "cardio" || session.workCount > 0);
-}
-
-function latestExerciseStats(exerciseId) {
-  const sessions = progressForExercise(exerciseId);
-  const last = sessions.at(-1);
-  const prev = sessions.at(-2);
-  const best = sessions.reduce((acc, item) => (item.score > (acc?.score || 0) ? item : acc), null);
-  return { sessions, last, prev, best };
 }
 
 function trackedExercises() {
@@ -1179,7 +557,6 @@ function daySummary(items) {
   const tonnage = work.reduce((sum, set) => sum + set.weight * set.reps, 0);
   const distanceM = cardio.reduce((sum, set) => sum + cardioDistanceM(set), 0);
   const durationSec = cardio.reduce((sum, set) => sum + cardioDurationSec(set), 0);
-  const top = work.reduce((best, set) => (adjustedScore(set) > adjustedScore(best || set) ? set : best), work[0] || null);
   return {
     exerciseCount: exerciseIds.size,
     setCount: items.length,
@@ -1189,8 +566,7 @@ function daySummary(items) {
     distanceKm: distanceM / 1000,
     durationSec,
     durationMin: durationSec / 60,
-    tonnage,
-    top
+    tonnage
   };
 }
 
@@ -1209,24 +585,12 @@ function exerciseGroupsForDay(items) {
 }
 
 function previousWorkoutSets(exerciseId, beforeTs = Date.now()) {
-  return groupSetsByWorkout(setsForExercise(exerciseId).filter((set) => set.createdAt < beforeTs))
-    .filter((items) => dayKey(items[0].createdAt) !== dayKey(Date.now()))
-    .at(-1) || [];
+  const day = dayKey(beforeTs);
+  return groupSetsByWorkout(setsForExercise(exerciseId).filter((set) => dayKey(set.createdAt) < day)).at(-1) || [];
 }
 
-function todayStrengthIndex(exerciseId, warmup) {
-  return state.sets.filter((set) => set.exerciseId === exerciseId && !isCardioSet(set) && Boolean(set.warmup) === warmup && dayKey(set.createdAt) === dayKey(Date.now())).length;
-}
-
-function previousStrengthSets(exerciseId, warmup) {
-  return previousWorkoutSets(exerciseId)
-    .filter((set) => !isCardioSet(set) && Boolean(set.warmup) === warmup)
-    .sort((a, b) => a.createdAt - b.createdAt);
-}
-
-function previousStrengthTarget(exerciseId, warmup, index = todayStrengthIndex(exerciseId, warmup)) {
-  const previous = previousStrengthSets(exerciseId, warmup);
-  return previous[index] || null;
+function strengthSetsOn(exerciseId, day, warmup) {
+  return setsForExercise(exerciseId).filter((set) => !isCardioSet(set) && dayKey(set.createdAt) === day && Boolean(set.warmup) === warmup);
 }
 
 function todayStrengthSets(exerciseId, warmup = null) {
@@ -1240,59 +604,36 @@ function todayStrengthSets(exerciseId, warmup = null) {
     .sort((a, b) => a.createdAt - b.createdAt);
 }
 
+// Start with a warm-up only if that is what the user did last time, and move on
+// to working sets after the same number of warm-ups.
 function defaultStrengthType(exerciseId) {
-  const todayWarmups = todayStrengthSets(exerciseId, true);
-  const todayWork = todayStrengthSets(exerciseId, false);
-  if (!todayWarmups.length && !todayWork.length) return true;
-  if (todayWarmups.length && !todayWork.length) return true;
-  return false;
+  if (todayStrengthSets(exerciseId, false).length) return false;
+  const previous = previousWorkoutSets(exerciseId).filter((set) => !isCardioSet(set));
+  if (!previous.length) return !todayStrengthSets(exerciseId, true).length;
+  return todayStrengthSets(exerciseId, true).length < previous.filter((set) => set.warmup).length;
 }
 
 function suggestedDraftSet(exerciseId, fallback = {}) {
   const warmup = fallback.warmup ?? defaultStrengthType(exerciseId);
-  const todaySameType = todayStrengthSets(exerciseId, warmup);
-  const previousSession = previousWorkoutSets(exerciseId);
-  const previousSameType = previousSession
-    .filter((set) => !isCardioSet(set) && Boolean(set.warmup) === warmup)
-    .sort((a, b) => a.createdAt - b.createdAt);
-  const previousAny = previousSession
-    .filter((set) => !isCardioSet(set))
-    .sort((a, b) => a.createdAt - b.createdAt);
-  const target = previousSameType[todaySameType.length]
-    || todaySameType.at(-1)
-    || previousSameType[0]
-    || previousAny.at(-1)
-    || null;
+  const today = todayStrengthSets(exerciseId, warmup);
+  const previousAll = previousWorkoutSets(exerciseId).filter((set) => !isCardioSet(set));
+  const previous = previousAll.filter((set) => Boolean(set.warmup) === warmup);
+  const latest = today.at(-1);
+  // Once today's weight differs from last time, keep following today.
+  const changedToday = latest && previous[today.length - 1]?.weight !== latest.weight;
+  const target = (changedToday ? latest : previous[today.length]) || latest || previous[0] || previousAll.at(-1) || null;
+  const bodyweight = state.exercises.find((item) => item.id === exerciseId)?.equipmentType === "bodyweight";
   return {
-    weight: target ? String(target.weight) : fallback.weight || "",
+    weight: target ? String(target.weight) : fallback.weight || (bodyweight ? "0" : ""),
     reps: target ? String(target.reps) : fallback.reps || "8",
     reserve: fallback.reserve ?? "",
     warmup
   };
 }
 
-function currentDraftScore() {
-  const weight = Number(String(draftSet.weight || 0).replace(",", "."));
-  const reps = Number(draftSet.reps || 0);
-  if (!Number.isFinite(weight) || weight <= 0 || !Number.isFinite(reps) || reps <= 0) return null;
-  return adjustedScore({
-    weight,
-    reps,
-    reserve: Number(draftSet.reserve || 0),
-    warmup: Boolean(draftSet.warmup)
-  });
-}
-
-function trendText(last, prev, suffix = "") {
-  if (!last || !prev) return "Нужна ещё одна тренировка";
-  const delta = last - prev;
-  const sign = delta > 0 ? "+" : "";
-  return `${sign}${formatWeight(delta)}${suffix} к прошлому разу`;
-}
-
 function iconHtml(exercise) {
-  if (exercise.image) return `<img src="${exercise.image}" alt="" />`;
-  return `<span>${exercise.icon || "🏋️"}</span>`;
+  if (exercise.image) return `<img src="${esc(exercise.image)}" alt="" />`;
+  return `<span>${esc(exercise.icon || "🏋️")}</span>`;
 }
 
 function haptic(pattern = 18) {
@@ -1305,7 +646,13 @@ function notify(text, tone = "") {
   toastTimer = window.setTimeout(() => {
     toast = null;
     document.querySelector(".toast")?.remove();
-  }, 1800);
+  }, 2400);
+}
+
+function showToast(text) {
+  notify(text, "success");
+  document.querySelector(".toast")?.remove();
+  document.querySelector(".shell")?.insertAdjacentHTML("beforeend", `<div class="toast success" role="status">${localizeText(text)}</div>`);
 }
 
 function showUndo(record) {
@@ -1330,31 +677,37 @@ function restTimerSecondsLeft() {
   return restTimerEnd ? Math.max(0, Math.ceil((restTimerEnd - Date.now()) / 1000)) : 0;
 }
 
+function restTimerProgress() {
+  return Math.max(0, Math.min(1, restTimerSecondsLeft() / Math.max(1, restTimerTotal))) * 360;
+}
+
 function renderRestTimer() {
-  const remaining = restTimerSecondsLeft();
-  const total = Math.max(1, Number(state.settings.restTimerSeconds || 90));
-  const progress = Math.max(0, Math.min(1, remaining / total));
-  return `<div class="rest-timer"><span>Отдых</span><div class="timer-ring" style="--timer-progress:${progress * 360}deg"><strong class="rest-timer-value">${formatDuration(remaining)}</strong></div><button type="button" data-action="stop-timer" aria-label="Закрыть таймер">×</button></div>`;
+  return `<div class="rest-timer"><div class="timer-ring" style="--timer-progress:${restTimerProgress()}deg"><strong class="rest-timer-value">${formatDuration(restTimerSecondsLeft())}</strong></div><span>Отдых</span><button type="button" data-action="extend-timer">+30 ${tr("с", "s")}</button><button type="button" data-action="stop-timer" aria-label="Закрыть таймер">×</button></div>`;
 }
 
 function startRestTimer() {
   if (!state.settings.restTimerEnabled) return;
+  const seconds = Number(state.settings.restTimerSeconds || 90);
+  runRestTimer(Date.now() + seconds * 1000, seconds);
+}
+
+function runRestTimer(end, total) {
   window.clearInterval(restTimerTick);
-  restTimerEnd = Date.now() + Number(state.settings.restTimerSeconds || 90) * 1000;
+  restTimerEnd = end;
+  restTimerTotal = Number(total) || 90;
   restTimerTick = window.setInterval(() => {
     const remaining = restTimerSecondsLeft();
     const output = document.querySelector(".rest-timer-value");
     if (output) output.textContent = formatDuration(remaining);
-    const ring = document.querySelector(".timer-ring");
-    if (ring) ring.style.setProperty("--timer-progress", `${Math.max(0, Math.min(1, remaining / Math.max(1, Number(state.settings.restTimerSeconds || 90)))) * 360}deg`);
-    if (remaining <= 0) {
-      window.clearInterval(restTimerTick);
-      restTimerTick = null;
-      restTimerEnd = null;
-      haptic([80, 40, 80]);
-      notify("Отдых закончен", "success");
-      render();
-    }
+    document.querySelector(".timer-ring")?.style.setProperty("--timer-progress", `${restTimerProgress()}deg`);
+    if (remaining > 0) return;
+    window.clearInterval(restTimerTick);
+    restTimerTick = null;
+    restTimerEnd = null;
+    haptic([200, 100, 200]);
+    // Only swap the timer for a toast: a full render would drop an open keyboard.
+    document.querySelector(".rest-timer")?.remove();
+    showToast("Отдых закончен");
   }, 500);
 }
 
@@ -1366,30 +719,27 @@ function stopRestTimer() {
 }
 
 function render() {
-  chartRefs = [];
   const transitionClass = routeTransition ? `route-${routeTransition}` : "";
   routeTransition = "";
   const app = document.querySelector("#app");
   app.innerHTML = `
     <div class="shell ${route.name === "exercise" ? "exercise-shell" : ""}">
-      ${route.name === "exercise" ? "" : `<header class="topbar">
+      ${route.name === "exercise" || (route.name === "progress" && route.id) ? "" : `<header class="topbar">
         <button class="brand" data-action="home" aria-label="На главную">
           <span class="brand-mark">${currentLanguage === "et" ? "T" : "Ж"}</span>
           <span><strong>Силовой журнал</strong><small>локально на устройстве</small></span>
         </button>
-        <div class="topbar-actions">
-          <button class="language-switch" data-action="language" aria-label="Текущий язык: ${currentLanguage === "et" ? "эстонский" : "русский"}">${currentLanguage.toUpperCase()}</button>
-          <button class="install-button" data-action="install" hidden>Установить</button>
-        </div>
+        <button class="install-button" data-action="install" ${deferredInstallPrompt ? "" : "hidden"}>Установить</button>
       </header>`}
+      ${storageFailed ? `<section class="storage-alert" role="alert"><span>${tr("Память браузера заполнена, последние записи не сохранены. Скачайте копию прямо сейчас.", "Brauseri mälu on täis ja viimased kirjed pole salvestatud. Laadi kohe varukoopia alla.")}</span><button data-action="export">Скачать JSON</button></section>` : ""}
       <main class="${transitionClass}">${renderRoute()}</main>
       ${editingExerciseId ? renderExerciseEditor() : ""}
       ${coachSheetOpen && coachRecommendation ? renderCoachSheet() : ""}
       ${toast && !undoRecord ? `<div class="toast ${toast.tone || ""}">${toast.text}</div>` : ""}
-      ${undoRecord ? `<div class="undo-bar"><span class="undo-message"><i aria-hidden="true">${undoRecord.kind === "insert" ? "↶" : "✓"}</i>${undoRecord.message}</span><button type="button" data-action="undo-last">Отменить</button></div>` : ""}
+      ${undoRecord ? `<div class="undo-bar ${undoRecord.tone || ""}" role="status"><span class="undo-message"><i aria-hidden="true">${undoRecord.tone === "record" ? "★" : undoRecord.kind === "insert" ? "↶" : "✓"}</i>${undoRecord.message}</span><button type="button" data-action="undo-last">Отменить</button></div>` : ""}
       ${restTimerEnd ? renderRestTimer() : ""}
       <nav class="bottom-nav nav-${route.name === "exercise" ? "home" : route.name} ${exerciseFormOpen || editingExerciseId ? "context-hidden" : ""} ${route.name === "exercise" && keypadOpen ? "keypad-active" : ""}">
-        <button class="${route.name === "home" || route.name === "exercise" ? "active" : ""}" data-action="home">Упр.</button>
+        <button class="${route.name === "home" || route.name === "exercise" ? "active" : ""}" data-action="home">${tr("Зал", "Saal")}</button>
         <button class="${route.name === "progress" ? "active" : ""}" data-action="progress">Прогресс</button>
         <button class="${route.name === "history" ? "active" : ""}" data-action="history">История</button>
         <button class="${route.name === "settings" ? "active" : ""}" data-action="settings">Настр.</button>
@@ -1398,16 +748,7 @@ function render() {
   `;
   applyDocumentLanguage();
   localizeUi(app);
-  bindEvents(app);
-  drawCharts();
-  alignActiveProgressPicker();
-}
-
-function alignActiveProgressPicker() {
-  const picker = document.querySelector(".progress-picker");
-  const active = picker?.querySelector("button.active");
-  if (!picker || !active) return;
-  picker.scrollLeft = Math.max(0, active.offsetLeft - picker.offsetLeft - 8);
+  document.querySelector(".previous-strip-sets .current")?.scrollIntoView({ block: "nearest", inline: "center" });
 }
 
 function renderRoute() {
@@ -1419,148 +760,116 @@ function renderRoute() {
 }
 
 function renderHome() {
-  const totalSets = state.sets.length;
-  const trainedToday = state.sets.filter((set) => dayKey(set.createdAt) === dayKey(Date.now())).length;
-  const todayItems = setsByDay().get(dayKey(Date.now())) || [];
-  const todaySummary = daySummary(todayItems);
-  const todayExerciseIds = [...new Set(todayItems.slice().sort((a, b) => b.createdAt - a.createdAt).map((set) => set.exerciseId))];
-  const todayExercises = todayExerciseIds.map((id) => state.exercises.find((exercise) => exercise.id === id)).filter(Boolean);
   return `
-    <section class="hero home-hero">
-      <div>
-        <p class="eyebrow">Ручной режим</p>
-        <h1>Упражнения</h1>
-      </div>
-      <div class="hero-stats">
-        <div><strong>${state.exercises.length}</strong><span>упражнений</span></div>
-        <div><strong>${totalSets}</strong><span>подходов</span></div>
-        <div><strong>${trainedToday}</strong><span>сегодня</span></div>
-      </div>
-    </section>
-    ${todayItems.length && !exerciseSearchQuery.trim() ? `
-      <section class="panel compact-day continue-today">
-        <div class="section-head">
-          <div><span class="eyebrow compact-eyebrow">Сегодня</span><h2>Продолжить сегодня</h2></div>
-          <button data-action="history-day" data-day="${dayKey(Date.now())}">Открыть день</button>
-        </div>
-        <div class="mini-metrics">
-          <span>${todaySummary.exerciseCount} упр.</span>
-          <span>${todaySummary.workCount} рабочих</span>
-          <span>${formatWeight(todaySummary.tonnage)} кг×повт</span>
-          ${todaySummary.cardioCount ? `<span>${formatDistanceKm(todaySummary.distanceKm)} кардио</span>` : ""}
-        </div>
-        <div class="today-exercise-strip">
-          ${todayExercises.map((exercise) => `<button data-open-exercise="${exercise.id}">${exercise.icon || "🏋️"}<span>${exercise.name}</span><small>${todayItems.filter((set) => set.exerciseId === exercise.id).length}</small></button>`).join("")}
-        </div>
-      </section>
-    ` : ""}
-    <section class="toolbar">
-      <input type="search" id="search" placeholder="Найти упражнение" autocomplete="off" value="${exerciseSearchQuery}" />
-      <button class="primary" data-action="toggle-form">Новое</button>
+    ${renderTodayCard()}
+    ${renderBackupNudge()}
+    <section class="home-toolbar">
+      <input type="search" id="search" placeholder="Найти упражнение" autocomplete="off" value="${esc(exerciseSearchQuery)}" />
+      <button data-action="toggle-form" aria-label="Новое упражнение">+</button>
     </section>
     ${exerciseFormOpen ? renderNewExerciseEditor() : ""}
     ${renderHomeExerciseGroups()}
   `;
 }
 
+function renderTodayCard() {
+  const byDay = setsByDay();
+  const today = byDay.get(dayKey(Date.now())) || [];
+  const now = new Date();
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+  const week = Array.from({ length: 7 }, (_, index) => new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + index));
+  const weekdays = tr("Пн Вт Ср Чт Пт Сб Вс", "E T K N R L P").split(" ");
+  const summary = daySummary(today);
+  const recordIds = recordSetIds(state.sets);
+  const records = today.filter((set) => recordIds.has(set.id)).length;
+  const doneIds = [...new Set(today.map((set) => set.exerciseId))];
+  const last = state.sets.reduce((max, set) => Math.max(max, set.createdAt), 0);
+  const title = today.length ? tr("Сегодня", "Täna")
+    : last ? tr("Что сегодня делаем?", "Mida täna teeme?") : tr("Первая тренировка", "Esimene treening");
+  const subtitle = today.length
+    ? [tr(`${summary.setCount} подх.`, `${summary.setCount} seeriat`), summary.tonnage ? tr(`${formatWeight(summary.tonnage)} кг`, `${formatWeight(summary.tonnage)} kg`) : "", summary.distanceM ? formatDistanceKm(summary.distanceKm) : "", records ? `<b>★ ${records}</b>` : ""].filter(Boolean).join(" · ")
+    : last ? `${tr("Прошлая", "Eelmine")}: ${relativeDay(last)}` : tr("Выберите упражнение ниже и запишите подход", "Vali allpool harjutus ja salvesta seeria");
+  return `
+    <section class="today-card">
+      <div class="today-card-head">
+        <div><h1>${title}</h1><p>${subtitle}</p></div>
+      </div>
+      <div class="week-dots">${week.map((date, index) => {
+        const key = dayKey(date.getTime());
+        const trained = byDay.has(key);
+        return `<span class="${trained ? "trained" : ""} ${key === dayKey(Date.now()) ? "today" : ""}"><small>${weekdays[index]}</small><i>${trained ? "✓" : date.getDate()}</i></span>`;
+      }).join("")}</div>
+      ${doneIds.length ? `
+        <div class="quick-start">
+          <div>
+            ${doneIds.map((id) => {
+              const exercise = state.exercises.find((item) => item.id === id);
+              return exercise ? `<button data-open-exercise="${id}"><i aria-hidden="true">✓</i>${nameHtml(exercise)}<small>${today.filter((set) => set.exerciseId === id).length}</small></button>` : "";
+            }).join("")}
+          </div>
+        </div>` : ""}
+    </section>
+  `;
+}
+
+function renderBackupNudge() {
+  const lastBackup = Number(state.settings.lastExportAt) || 0;
+  const unsaved = state.sets.filter((set) => set.createdAt > lastBackup).length;
+  if (unsaved < 20 || daysSince(lastBackup) < 30) return "";
+  return `<section class="backup-nudge"><span>${tr("Данные живут только на этом телефоне. Сохраните копию.", "Andmed on ainult selles telefonis. Salvesta varukoopia.")}</span><button data-action="export">${tr("Скачать", "Laadi alla")}</button></section>`;
+}
+
+function lastUsedAt(exerciseId) {
+  return setsForExercise(exerciseId).at(-1)?.createdAt || 0;
+}
+
 function renderHomeExerciseGroups() {
   const query = exerciseSearchQuery.trim().toLowerCase();
-  const matchesQuery = (exercise) => {
+  const favorites = new Set(state.settings.favoriteExerciseIds || []);
+  const ordered = state.exercises
+    .map((exercise) => ({ exercise, used: lastUsedAt(exercise.id) }))
+    .sort((a, b) => Number(favorites.has(b.exercise.id)) - Number(favorites.has(a.exercise.id)) || b.used - a.used);
+  const mine = ordered.filter(({ exercise, used }) => used || favorites.has(exercise.id));
+  const present = categories.filter(([key]) => state.exercises.some((exercise) => exercise.category === key));
+  const known = homeFilter === "mine" || homeFilter === "all" || present.some(([key]) => key === homeFilter);
+  const filter = !known || (homeFilter === "mine" && !mine.length) ? mine.length ? "mine" : "all" : homeFilter;
+  const matches = (exercise) => {
     const searchable = `${exercise.name} ${label(equipment, exercise.equipmentType)} ${label(categories, exercise.category)}`;
-    return !query || `${searchable} ${localizeText(searchable)}`.toLowerCase().includes(query);
+    return `${searchable} ${localizeText(searchable)}`.toLowerCase().includes(query);
   };
-  const favoriteIds = new Set(state.settings.favoriteExerciseIds || []);
-  const lastUsedAt = (exerciseId) => setsForExercise(exerciseId).at(-1)?.createdAt || 0;
-  const usedExercises = state.exercises
-    .filter((exercise) => lastUsedAt(exercise.id) > 0)
-    .sort((a, b) => lastUsedAt(b.id) - lastUsedAt(a.id));
-  const favoriteExercises = state.exercises.filter((exercise) => favoriteIds.has(exercise.id) && matchesQuery(exercise));
-  const recentExercises = usedExercises.filter((exercise) => !favoriteIds.has(exercise.id) && matchesQuery(exercise)).slice(0, 6);
-  const grouped = categories.map(([key, title]) => [
-    key,
-    title,
-    state.exercises.filter((item) => item.category === key && matchesQuery(item))
-  ]);
+  const shown = query ? ordered.filter(({ exercise }) => matches(exercise))
+    : filter === "mine" ? mine
+      : filter === "all" ? ordered
+        : ordered.filter(({ exercise }) => exercise.category === filter);
+  const chips = [...(mine.length ? [["mine", tr("Мои", "Minu")]] : []), ...present, ["all", tr("Все", "Kõik")]];
   return `
     <section class="exercise-groups">
-      ${favoriteExercises.length && !query ? `
-        <div class="group featured-group">
-          <div class="section-head home-section-head"><h2>Избранное</h2><span>${favoriteExercises.length}</span></div>
-          <div class="exercise-list">${favoriteExercises.map(renderExerciseCard).join("")}</div>
-        </div>
-      ` : ""}
-      ${recentExercises.length && !query ? `
-        <div class="group recent-group">
-          <div class="section-head home-section-head"><h2>Недавние</h2><span>последние ${recentExercises.length}</span></div>
-          <div class="exercise-list">${recentExercises.map(renderExerciseCard).join("")}</div>
-        </div>
-      ` : ""}
-      <div class="catalog-head"><h2>${query ? "Результаты поиска" : "Все упражнения"}</h2>${query ? "" : `<span>${state.exercises.length}</span>`}</div>
-      ${grouped
-        .filter(([, , items]) => items.length)
-        .map(([key, title, items]) => `
-          <div class="group ${key === "cardio" ? "cardio-group" : ""} ${query || expandedExerciseGroups.has(key) ? "expanded" : "collapsed"}">
-            <button class="group-title" data-action="toggle-exercise-group" data-group="${key}">
-              <h2>${title}</h2>
-              <span>${items.length}</span>
-            </button>
-            <div class="exercise-list">
-              ${items.map(renderExerciseCard).join("")}
-            </div>
-          </div>
-        `)
-        .join("")}
+      ${query ? "" : `<div class="filter-chips" role="group" aria-label="${tr("Группа упражнений", "Harjutuste rühm")}">${chips.map(([key, title]) => `<button data-action="home-filter" data-filter="${key}" class="${key === filter ? "active" : ""}" aria-pressed="${key === filter}">${title}</button>`).join("")}</div>`}
+      <div class="ex-list">${shown.map(({ exercise }) => renderExerciseCard(exercise)).join("")}</div>
+      ${shown.length ? "" : `<p class="muted no-results">${tr("Ничего не нашлось. Новое упражнение добавляется кнопкой +.", "Midagi ei leitud. Uue harjutuse saad lisada nupuga +.")}</p>`}
     </section>
   `;
 }
 
 function renderExerciseCard(exercise) {
-  const { last, prev, sessions } = latestExerciseStats(exercise.id);
-  const setCount = setsForExercise(exercise.id).length;
-  const cardio = isCardioExercise(exercise);
-  const rowing = isRowingExercise(exercise);
-  const strengthDelta = !cardio && last && prev && last.bestSessionE1RM && prev.bestSessionE1RM
-    ? last.bestSessionE1RM - prev.bestSessionE1RM
-    : null;
-  const cardioDelta = cardio && last && prev ? last.score - prev.score : null;
-  const delta = cardio ? cardioDelta : strengthDelta;
-  const deltaTone = delta == null || Math.abs(delta) < 0.05 ? "" : delta > 0 ? "good" : "bad";
-  const mainValue = !last
-    ? "Нет истории"
-    : cardio
-      ? rowing && last.pace500Sec ? `${formatDuration(last.pace500Sec)} /500 м` : formatWeight(last.performanceScore || last.score)
-      : last.bestSessionE1RM ? `${formatWeight(last.bestSessionE1RM)} кг` : "—";
-  const mainLabel = !last
-    ? `${label(equipment, exercise.equipmentType)} · нет истории`
-    : cardio
-      ? rowing ? "темп последней" : "производительность"
-      : "расч. максимум";
-  const deltaText = !last
-    ? ""
-    : delta == null
-      ? `${sessions.length} трен. · ${setCount} подх.`
-      : cardio
-        ? trendText(last.score, prev.score)
-        : e1rmDeltaText(last, prev);
+  const sets = setsForExercise(exercise.id);
+  const info = sets.length ? headline(exercise) : null;
   const favorite = (state.settings.favoriteExerciseIds || []).includes(exercise.id);
   return `
-    <article class="exercise-card ${last ? "has-history" : "empty-history"}" data-open-exercise="${exercise.id}">
+    <article class="ex-card" data-open-exercise="${exercise.id}" role="button" tabindex="0">
       <div class="exercise-icon">${iconHtml(exercise)}</div>
-      <div class="exercise-main">
-        <h3>${exercise.name}</h3>
-        <p>${mainLabel}</p>
+      <div class="ex-card-main">
+        <h3>${nameHtml(exercise)}</h3>
+        <p>${sets.length ? relativeDay(sets.at(-1).createdAt) : label(equipment, exercise.equipmentType)}</p>
       </div>
-      <div class="exercise-score ${deltaTone}">
-        <strong>${mainValue}</strong>
-        <span>${deltaText}</span>
-      </div>
+      ${info?.last ? `<div class="ex-card-score"><strong>${info.text}</strong><small class="${info.previousTone}">${info.previousText}</small></div>` : "<span></span>"}
       <button class="favorite-button ${favorite ? "active" : ""}" data-action="toggle-favorite" data-id="${exercise.id}" aria-label="${favorite ? "Убрать из избранного" : "Добавить в избранное"}" aria-pressed="${favorite}">${favorite ? "★" : "☆"}</button>
     </article>
   `;
 }
 
 function renderExerciseForm(exercise = null) {
-  const coachDefaults = exerciseCoachDefaults(exercise || { equipmentType: "barbell" });
+  const coachDefaults = exerciseCoachDefaults(exercise || { equipmentType: "barbell" }, exercise ? setsForExercise(exercise.id) : []);
   const showCoachSettings = !exercise || coachSupported(exercise);
   const dumbbellCount = exerciseDumbbellCount(exercise || { equipmentType: "dumbbell", name: "" });
   const pairedDumbbells = exercise?.equipmentType === "dumbbell" && dumbbellCount === 2;
@@ -1568,8 +877,8 @@ function renderExerciseForm(exercise = null) {
     <form class="panel exercise-form" data-form="exercise" ${exercise ? `data-id="${exercise.id}"` : ""}>
       <h2>${exercise ? "Редактировать упражнение" : "Новое упражнение"}</h2>
       <div class="form-grid">
-        <label>Название<input name="name" required value="${exercise?.name || ""}" /></label>
-        <label>Иконка<input name="icon" maxlength="4" value="${exercise?.icon || "🏋️"}" /></label>
+        <label>Название<input name="name" required value="${esc(exercise?.name)}" /></label>
+        <label>Иконка<input name="icon" maxlength="4" value="${esc(exercise?.icon || "🏋️")}" /></label>
         <label>Группа<select name="category">${categories.map(([k, v]) => `<option value="${k}" ${exercise?.category === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
         <label>Оборудование<select name="equipmentType">${equipment.map(([k, v]) => `<option value="${k}" ${exercise?.equipmentType === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
         <label class="dumbbell-count-field ${exercise?.equipmentType === "dumbbell" ? "" : "is-hidden"}">Гантелей в упражнении<select name="dumbbellCount"><option value="2" ${dumbbellCount === 2 ? "selected" : ""}>Две</option><option value="1" ${dumbbellCount === 1 ? "selected" : ""}>Одна</option></select></label>
@@ -1587,22 +896,22 @@ function renderExerciseForm(exercise = null) {
       </div>
       <div class="actions">
         <button class="primary" type="submit">${exercise ? "Сохранить" : "Добавить"}</button>
-        <button type="button" data-action="${exercise ? "close-exercise-editor" : "toggle-form"}">Закрыть</button>
+        <button type="button" data-action="close-overlay">Закрыть</button>
       </div>
     </form>
   `;
 }
 
 function renderNewExerciseEditor() {
-  return `<div class="modal-backdrop" data-action="toggle-form"><div class="modal-sheet" role="dialog" aria-modal="true" onclick="event.stopPropagation()">${renderExerciseForm()}</div></div>`;
+  return `<div class="modal-backdrop" data-action="close-overlay"><div class="modal-sheet" role="dialog" aria-modal="true">${renderExerciseForm()}</div></div>`;
 }
 
 function renderExerciseEditor() {
   const exercise = state.exercises.find((item) => item.id === editingExerciseId);
   if (!exercise) return "";
   return `
-    <div class="modal-backdrop" data-action="close-exercise-editor">
-      <div class="modal-sheet" role="dialog" aria-modal="true" onclick="event.stopPropagation()">
+    <div class="modal-backdrop" data-action="close-overlay">
+      <div class="modal-sheet" role="dialog" aria-modal="true">
         ${renderExerciseForm(exercise)}
         <button class="danger-zone" data-action="delete-exercise" data-id="${exercise.id}">Удалить упражнение</button>
       </div>
@@ -1613,149 +922,207 @@ function renderExerciseEditor() {
 function renderExercise(exerciseId) {
   const exercise = state.exercises.find((item) => item.id === exerciseId);
   if (!exercise) return `<section class="panel"><h1>Упражнение не найдено</h1></section>`;
-  const isCardio = isCardioExercise(exercise);
   const editingSet = state.sets.find((set) => set.id === editingSetId && set.exerciseId === exerciseId);
-  const formValues = editingSet
-    ? {
-        weight: String(editingSet.weight),
-        reps: String(editingSet.reps),
-        reserve: reserveValue(editingSet),
-        warmup: editingSet.warmup,
-        note: editingSet.note || ""
-      }
-    : { ...draftSet, note: draftNote };
   return `
     <header class="workout-header">
       <button data-action="app-back" class="workout-back" aria-label="Назад">←</button>
-      <div><h1>${exercise.name}</h1><span>${label(equipment, exercise.equipmentType)}</span></div>
+      <div><h1>${nameHtml(exercise)}</h1><span>${label(equipment, exercise.equipmentType)}</span></div>
       <button data-action="toggle-exercise-menu" class="workout-menu-button" aria-label="Другие действия" aria-expanded="${exerciseMenuOpen}">•••</button>
     </header>
-    ${exerciseMenuOpen ? renderExerciseMenu(exercise) : ""}
-    ${isCardio ? renderCardioEntry(exercise, editingSet) : renderStrengthEntry(exercise, editingSet, formValues)}
+    ${exerciseMenuOpen ? `
+      <div class="exercise-action-menu">
+        <button type="button" data-action="progress-exercise" data-id="${exercise.id}">Прогресс</button>
+        <button type="button" data-action="edit-exercise" data-id="${exercise.id}">Править</button>
+      </div>` : ""}
+    ${isCardioExercise(exercise) ? renderCardioEntry(exercise, editingSet) : renderStrengthEntry(exercise, editingSet)}
   `;
 }
 
-function renderExerciseMenu(exercise) {
-  return `
-    <div class="exercise-action-menu">
-      ${!isCardioExercise(exercise) ? `<button type="button" data-action="toggle-strength-options">${strengthOptionsOpen ? "Скрыть варианты" : "Другие варианты"}</button>` : ""}
-      <button type="button" data-action="edit-exercise" data-id="${exercise.id}">Править</button>
-    </div>
-    ${strengthOptionsOpen ? renderStrengthOptions(exercise.id) : ""}
-  `;
+function renderEditBanner(editingSet, title) {
+  if (!editingSet) return "";
+  return `<div class="edit-banner"><strong>${title}</strong><div><button type="button" data-action="delete-set" data-id="${editingSet.id}">Удалить</button><button type="button" data-action="cancel-edit">Отмена</button></div></div>`;
 }
 
-function renderStrengthOptions(exerciseId) {
-  const previousSets = previousWorkoutSets(exerciseId).filter((set) => !isCardioSet(set));
-  return `<div class="strength-options workout-secondary-options">
-    ${previousSets.length ? previousSets.map((set, index) => `<button type="button" data-action="apply-set-chip" data-weight="${set.weight}" data-reps="${set.reps}" data-reserve="" data-warmup="${Boolean(set.warmup)}"><small>${index + 1}</small>${formatWeight(set.weight)} × ${set.reps}<span>${set.warmup ? "разминка" : `RIR ${reserveValue(set)}`}</span></button>`).join("") : `<p class="muted">Прошлой тренировки пока нет.</p>`}
-  </div>`;
+function renderWhenField(editingSet) {
+  if (!editingSet) return "";
+  return `<label class="when-field"><span>${tr("Дата и время", "Kuupäev ja kellaaeg")}</span><input type="datetime-local" name="when" required max="${localDateTime(Date.now() + 60_000)}" value="${esc(editDraft.when)}" /></label>`;
 }
 
-function renderTodayExerciseSwitcher(currentExerciseId) {
-  const today = state.sets.filter((set) => dayKey(set.createdAt) === dayKey(Date.now()));
-  const ids = [...new Set(today.map((set) => set.exerciseId))].filter((id) => id !== currentExerciseId);
-  if (!ids.length) return "";
-  return `<section class="today-switcher"><span>Сегодня также</span><div>${ids.map((id) => {
-    const exercise = state.exercises.find((item) => item.id === id);
-    return exercise ? `<button data-open-exercise="${id}">${exercise.icon || "🏋️"} ${exercise.name}<small>${today.filter((set) => set.exerciseId === id).length}</small></button>` : "";
-  }).join("")}</div></section>`;
+function renderNoteField(note, placeholder) {
+  const open = noteOpen || note;
+  return open
+    ? `<label class="set-note compact-note"><textarea name="note" rows="2" placeholder="${placeholder}">${esc(note)}</textarea></label>`
+    : `<input type="hidden" name="note" value="">`;
 }
 
-function renderStrengthEntry(exercise, editingSet, formValues) {
-  const invalid = validateStrengthDraft(formValues);
-  const weightIncrement = exerciseCoachDefaults(exercise).increment;
-  const todaySets = todayStrengthSets(exercise.id);
-  const selectedRir = formValues.reserve === "" || formValues.reserve == null ? "" : Number(formValues.reserve);
+function renderStrengthEntry(exercise, editingSet) {
+  const values = editingSet ? editDraft : { ...draftSet, note: draftNote };
+  const invalid = validateStrengthDraft(values, exercise);
+  const weightIncrement = exerciseCoachDefaults(exercise, setsForExercise(exercise.id)).increment;
+  const day = editingSet ? dayKey(editingSet.createdAt) : dayKey(Date.now());
+  const selectedRir = values.reserve === "" || values.reserve == null ? "" : Number(values.reserve);
   const pairedDumbbells = exercise.equipmentType === "dumbbell" && exerciseDumbbellCount(exercise) === 2;
+  const weightLabel = pairedDumbbells ? "Общий вес"
+    : exercise.equipmentType === "dumbbell" ? "Вес гантели"
+      : exercise.equipmentType === "bodyweight" ? tr("Доп. вес", "Lisaraskus") : "Вес";
+  const hint = strengthWeightHint(exercise, values.weight);
+  const showRir = !values.warmup || selectedRir !== "";
   return `
-    <form class="set-entry workout-console ${editingSet ? "editing" : ""}" data-form="set" data-id="${exercise.id}" data-kind="strength">
-      ${editingSet ? `<div class="edit-banner"><strong>Редактирование подхода</strong><div><button type="button" data-action="delete-set" data-id="${editingSet.id}">Удалить</button><button type="button" data-action="cancel-edit">Отмена</button></div></div>` : ""}
-      ${renderCurrentSetCue(exercise.id, formValues, editingSet)}
+    <form class="set-entry workout-console ${editingSet ? "editing" : ""}" data-form="set" data-id="${exercise.id}" data-kind="strength" novalidate>
+      ${renderEditBanner(editingSet, "Редактирование подхода")}
+      ${renderPreviousStrip(exercise.id, values, editingSet)}
       <div class="set-type-switch" role="group" aria-label="Тип подхода">
-        <button type="button" data-action="set-type" data-warmup="false" class="${formValues.warmup ? "" : "active"}" aria-pressed="${!formValues.warmup}">Рабочий</button>
-        <button type="button" data-action="set-type" data-warmup="true" class="${formValues.warmup ? "active" : ""}" aria-pressed="${formValues.warmup}">Разминка</button>
-        <input type="checkbox" name="warmup" ${formValues.warmup ? "checked" : ""} hidden />
+        <button type="button" data-action="set-type" data-warmup="true" class="${values.warmup ? "active" : ""}" aria-pressed="${Boolean(values.warmup)}">Разминка</button>
+        <button type="button" data-action="set-type" data-warmup="false" class="${values.warmup ? "" : "active"}" aria-pressed="${!values.warmup}">Рабочий</button>
+        <input type="checkbox" name="warmup" ${values.warmup ? "checked" : ""} hidden />
       </div>
       <div class="input-pair workout-values">
-        <label class="number-control"><span>${pairedDumbbells ? "Общий вес" : exercise.equipmentType === "dumbbell" ? "Вес гантели" : "Вес"} <small>${state.settings.unit}</small></span><div><button type="button" data-step-field="weight" data-delta="-${weightIncrement}" aria-label="Уменьшить вес">−</button><input inputmode="${nativeKeyboard ? "decimal" : "none"}" name="weight" min="1" required value="${formValues.weight}" placeholder="—" ${nativeKeyboard ? "" : "readonly"} data-set-field="weight" class="${activeSetField === "weight" ? "active" : ""}" /><button type="button" data-step-field="weight" data-delta="${weightIncrement}" aria-label="Увеличить вес">+</button></div>${strengthWeightHint(exercise, formValues.weight) ? `<small class="strength-weight-hint">${strengthWeightHint(exercise, formValues.weight)}</small>` : ""}</label>
-        <label class="number-control"><span>Повторы</span><div><button type="button" data-step-field="reps" data-delta="-1">−</button><input inputmode="${nativeKeyboard ? "numeric" : "none"}" name="reps" min="1" required value="${formValues.reps}" placeholder="8" ${nativeKeyboard ? "" : "readonly"} data-set-field="reps" class="${activeSetField === "reps" ? "active" : ""}" /><button type="button" data-step-field="reps" data-delta="1">+</button></div></label>
+        <label class="number-control"><span>${weightLabel} <small>кг</small></span><div><button type="button" data-step-field="weight" data-delta="-${weightIncrement}" aria-label="${tr("Уменьшить вес", "Vähenda raskust")}">−</button><input inputmode="${nativeKeyboard ? "decimal" : "none"}" name="weight" value="${esc(values.weight)}" placeholder="—" ${nativeKeyboard ? "" : "readonly"} data-set-field="weight" class="${keypadOpen && activeSetField === "weight" ? "active" : ""}" /><button type="button" data-step-field="weight" data-delta="${weightIncrement}" aria-label="${tr("Увеличить вес", "Suurenda raskust")}">+</button></div></label>
+        <label class="number-control"><span>Повторы</span><div><button type="button" data-step-field="reps" data-delta="-1" aria-label="${tr("Меньше повторов", "Vähem kordusi")}">−</button><input inputmode="${nativeKeyboard ? "numeric" : "none"}" name="reps" value="${esc(values.reps)}" placeholder="8" ${nativeKeyboard ? "" : "readonly"} data-set-field="reps" class="${keypadOpen && activeSetField === "reps" ? "active" : ""}" /><button type="button" data-step-field="reps" data-delta="1" aria-label="${tr("Больше повторов", "Rohkem kordusi")}">+</button></div></label>
       </div>
+      ${hint ? `<small class="strength-weight-hint">${hint}</small>` : ""}
       ${keypadOpen ? renderKeypad() : ""}
-      <div class="rir-control">
+      <div class="rir-control ${showRir ? "" : "is-hidden"}">
         <div><strong>RIR</strong><span>повторов в запасе</span></div>
         <input type="hidden" name="reserve" value="${selectedRir}">
         <div class="rir-chips" role="group" aria-label="RIR — повторов в запасе">
-          ${[0, 1, 2, 3, 4].map((value) => `<button type="button" data-rir-value="${value}" class="${selectedRir === value ? "active" : ""}" aria-pressed="${selectedRir === value}">${value === 4 ? "4+" : value}</button>`).join("")}
+          ${[0, 1, 2, 3, 4].map((value) => {
+            const active = value === 4 ? selectedRir !== "" && selectedRir >= 4 : selectedRir === value;
+            return `<button type="button" data-rir-value="${value}" class="${active ? "active" : ""}" aria-pressed="${active}">${value === 4 ? "4+" : value}</button>`;
+          }).join("")}
         </div>
       </div>
-      <div class="workout-tertiary-actions">
-        <button class="note-toggle" type="button" data-action="toggle-note">${noteOpen || formValues.note ? "Скрыть заметку" : "+ Добавить заметку"}</button>
-        ${!editingSet && coachSupported(exercise) ? `<button class="coach-button compact-coach-button" type="button" data-action="open-coach">Тренер</button>` : ""}
-      </div>
-      ${noteOpen || formValues.note ? `<label class="set-note compact-note"><textarea name="note" rows="2" placeholder="Техника, самочувствие, настройка">${formValues.note || ""}</textarea></label>` : `<input type="hidden" name="note" value="">`}
+      ${renderNoteField(values.note, "Техника, самочувствие, настройка")}
+      ${renderWhenField(editingSet)}
       ${formError ? `<p class="form-error">${formError}</p>` : ""}
-      <button class="primary save-set" type="submit" ${invalid ? "disabled" : ""}>${editingSet ? "Сохранить изменения" : "Записать подход"}</button>
-      ${renderTodayWorkoutSets(todaySets)}
+      <button class="primary save-set" type="submit" ${invalid ? "disabled" : ""}>${saveLabel(values, editingSet, invalid)}</button>
+      <div class="workout-tertiary-actions">
+        ${values.note ? "<span></span>" : `<button class="note-toggle" type="button" data-action="toggle-note">${noteOpen ? "Скрыть заметку" : "+ Добавить заметку"}</button>`}
+        ${!editingSet && coachSupported(exercise) ? `<button class="coach-button compact-coach-button" type="button" data-action="open-coach">${tr("Совет тренера", "Treeneri nõuanne")}</button>` : ""}
+      </div>
+      ${renderDaySets(exercise.id, day, Boolean(editingSet))}
     </form>
   `;
 }
 
-function renderCurrentSetCue(exerciseId, formValues, editingSet) {
-  const warmup = Boolean(formValues.warmup);
-  const index = editingSet
-    ? Math.max(0, strengthSetNumber(exerciseId, warmup, editingSet) - 1)
-    : todayStrengthIndex(exerciseId, warmup);
-  const target = previousStrengthSets(exerciseId, warmup)[index];
-  if (!target) return `<div class="set-cue empty"><span>${warmup ? "Разминка" : "Рабочий"} №${index + 1}</span><small>без прошлого ориентира</small></div>`;
-  return `<button class="set-cue" type="button" data-action="apply-set-comparison" data-weight="${target.weight}" data-reps="${target.reps}" data-reserve="" data-warmup="${warmup}" aria-label="Подставить прошлый подход">
-    <span>Прошлый №${index + 1}: <strong>${formatWeight(target.weight)} ${state.settings.unit} × ${target.reps}</strong> · RIR ${reserveValue(target)}</span><small>Подставить</small>
-  </button>`;
+function saveLabel(values, editingSet, invalid) {
+  if (editingSet) return "Сохранить изменения";
+  if (invalid === "Укажите RIR") return tr("Выберите RIR, чтобы записать", "Salvestamiseks vali RIR");
+  return values.warmup ? tr("Записать разминку", "Salvesta soojendus") : "Записать подход";
 }
 
-function renderTodayWorkoutSets(sets) {
+// The whole previous workout at a glance; the current position is highlighted
+// and a tap copies the values into the form.
+function renderPreviousStrip(exerciseId, values, editingSet) {
+  const warmup = Boolean(values.warmup);
+  const reference = editingSet ? editingSet.createdAt : Date.now();
+  const previous = previousWorkoutSets(exerciseId, reference).filter((set) => !isCardioSet(set) && Boolean(set.warmup) === warmup);
+  if (!previous.length) return "";
+  const index = editingSet
+    ? strengthSetsOn(exerciseId, dayKey(reference), warmup).findIndex((set) => set.id === editingSet.id)
+    : todayStrengthSets(exerciseId, warmup).length;
+  return `
+    <section class="previous-strip">
+      <div class="previous-strip-head"><strong>${warmup ? tr("Прошлая разминка", "Eelmine soojendus") : tr("Прошлый раз", "Eelmine kord")}</strong><span>${relativeDay(previous[0].createdAt)}</span></div>
+      <div class="previous-strip-sets">${previous.map((set, position) => `<button type="button" data-action="apply-set-chip" data-weight="${set.weight}" data-reps="${set.reps}" data-warmup="${warmup}" class="${position === index ? "current" : position < index ? "done" : ""}"><strong>${formatLoad(set.weight)} × ${set.reps}</strong>${warmup ? "" : `<small>RIR ${reserveValue(set)}</small>`}</button>`).join("")}</div>
+    </section>
+  `;
+}
+
+function relativeDay(ts) {
+  const days = daysSince(ts);
+  const ago = days <= 0 ? tr("сегодня", "täna")
+    : days === 1 ? tr("вчера", "eile")
+      : days < 14 ? tr(`${days} дн. назад`, `${days} p tagasi`)
+        : days < 60 ? tr(`${Math.round(days / 7)} нед. назад`, `${Math.round(days / 7)} näd tagasi`)
+          : tr(`${Math.round(days / 30)} мес. назад`, `${Math.round(days / 30)} kuud tagasi`);
+  return days <= 1 ? ago : `${formatDate(ts)} · ${ago}`;
+}
+
+function assessmentText(result) {
+  if (!result) return "";
+  const signed = (value) => `${value > 0 ? "+" : "−"}${formatLoad(Math.abs(value))}`;
+  if (result.kind === "record") {
+    if (result.metric === "weight") return tr(`Рекорд веса: ${signed(result.delta)} кг`, `Raskuse rekord: ${signed(result.delta)} kg`);
+    if (result.metric === "reps") return tr(`Рекорд повторов: ${signed(result.delta)}`, `Korduste rekord: ${signed(result.delta)}`);
+    return tr(`Рекорд силы: ${formatWeight(result.value)} кг на раз`, `Jõurekord: 1RM ${formatWeight(result.value)} kg`);
+  }
+  if (result.kind === "first") return tr("Точка отсчёта", "Lähtepunkt");
+  if (result.kind === "extra") return tr("Подход сверх прошлого раза", "Lisaseeria võrreldes eelmisega");
+  if (result.kind === "equal") return tr("Наравне с прошлым разом", "Sama mis eelmisel korral");
+  const better = result.kind === "better";
+  if (result.metric === "reps") return tr(`${signed(result.delta)} повт. к прошлому разу`, `${signed(result.delta)} kordust eelmisega võrreldes`);
+  if (result.metric === "weight") return tr(`${signed(result.delta)} кг к прошлому разу`, `${signed(result.delta)} kg eelmisega võrreldes`);
+  return better ? tr("Легче, чем в прошлый раз", "Kergem kui eelmisel korral") : tr("Тяжелее, чем в прошлый раз", "Raskem kui eelmisel korral");
+}
+
+function assessmentBadge(result) {
+  if (!result || result.kind === "first") return "";
+  const mark = { record: "★", better: "▲", equal: "=", extra: "+", below: "▽" }[result.kind];
+  return `<span class="set-badge ${result.kind}" title="${assessmentText(result)}">${mark}</span>`;
+}
+
+function verdictText(verdict) {
+  if (!verdict) return "";
+  return {
+    record: verdict.records > 1 ? tr(`${verdict.records} рекорда`, `${verdict.records} rekordit`).replace(/^([5-9]|\d\d+) рекорда/, "$1 рекордов") : tr("Новый рекорд", "Uus rekord"),
+    better: tr("Лучше прошлого раза", "Parem kui eelmisel korral"),
+    steady: tr("На уровне", "Tase püsib"),
+    lighter: tr("Спокойная тренировка", "Rahulik treening"),
+    first: tr("Начало положено", "Algus on tehtud"),
+    done: tr("Работа сделана", "Töö tehtud")
+  }[verdict.kind];
+}
+
+function renderVerdict(verdict) {
+  return verdict ? `<span class="verdict ${verdict.kind}">${verdict.kind === "record" ? "★ " : ""}${verdictText(verdict)}</span>` : "";
+}
+
+function renderDaySets(exerciseId, day, editing) {
+  const all = setsForExercise(exerciseId);
+  const sets = all.filter((set) => !isCardioSet(set) && dayKey(set.createdAt) === day);
+  if (!sets.length) return "";
+  const verdict = assessSession(sets, all);
+  const ratio = verdict?.previousVolume ? verdict.volume / verdict.previousVolume : null;
   return `<section class="today-workout-sets">
-    <div class="today-workout-head"><strong>Сегодня</strong><span>${sets.length}</span></div>
-    ${sets.length ? `<div>${sets.map((set, index) => renderTodayStrengthSetRow(set, index)).join("")}</div>` : `<p>Записанных подходов пока нет</p>`}
+    <div class="today-workout-head"><strong>${editing && day !== dayKey(Date.now()) ? formatDate(sets[0].createdAt) : "Сегодня"}</strong>${renderVerdict(verdict)}</div>
+    ${ratio != null ? `
+      <div class="volume-meter ${ratio >= 1 ? "full" : ""}">
+        <div><i style="width:${Math.min(100, Math.round(ratio * 100))}%"></i></div>
+        <span>${tr(`Объём ${formatLoad(verdict.volume)} из ${formatLoad(verdict.previousVolume)} кг прошлого раза`, `Maht ${formatLoad(verdict.volume)}, eelmisel korral ${formatLoad(verdict.previousVolume)} kg`)}</span>
+      </div>` : ""}
+    <div>${sets.map((set, index) => renderDaySetRow(set, index, all)).join("")}</div>
   </section>`;
 }
 
-function strengthSetNumber(exerciseId, warmup, editingSet) {
-  const sets = todayStrengthSets(exerciseId, warmup);
-  if (editingSet && Boolean(editingSet.warmup) === warmup) {
-    const index = sets.findIndex((set) => set.id === editingSet.id);
-    if (index >= 0) return index + 1;
-  }
-  return sets.length + 1;
-}
-
-function renderPreviousWorkReference(exerciseId) {
-  const sets = previousStrengthSets(exerciseId, false);
-  if (!sets.length) return "";
+function renderDaySetRow(set, index, exerciseSets) {
   return `
-    <aside class="previous-work-reference" aria-label="Рабочие подходы прошлой тренировки">
-      <div class="previous-work-reference-head"><strong>Прошлая тренировка</strong><span>${sets.length} раб.</span></div>
-      <ol>${sets.map((set, index) => `<li><small>№${index + 1}</small><strong>${formatWeight(set.weight)} × ${set.reps}</strong><span>RIR ${reserveValue(set)}</span></li>`).join("")}</ol>
-    </aside>
+    <button type="button" class="workout-set-row ${set.warmup ? "warmup" : ""} ${set.id === lastTouchedSetId ? "just-saved" : ""} ${set.id === editingSetId ? "is-editing" : ""}" data-action="edit-set" data-id="${set.id}" aria-label="${tr("Редактировать подход", "Muuda seeriat")} ${index + 1}">
+      <span class="set-index">${index + 1}</span>
+      <strong>${formatLoad(set.weight)} × ${set.reps}</strong>
+      <span class="set-kind">${set.warmup ? tr("разминка", "soojendus") : `RIR ${reserveValue(set)}`}${set.note ? " · ✎" : ""}</span>
+      ${assessmentBadge(assessSet(set, exerciseSets)) || `<span></span>`}
+      <span class="edit-glyph" aria-hidden="true">›</span>
+    </button>
   `;
 }
 
 function renderCardioEntry(exercise, editingSet) {
-  const values = editingSet && isCardioSet(editingSet)
-    ? {
-        minutes: String(Math.floor(cardioDurationSec(editingSet) / 60) || ""),
-        seconds: String(cardioDurationSec(editingSet) % 60 || ""),
-        distanceM: String(Math.round(cardioDistanceM(editingSet)) || ""),
-        setting: String(editingSet.setting || ""),
-        note: String(editingSet.note || "")
-      }
-    : { ...draftCardio, note: draftNote };
+  const values = editingSet ? editDraft : { ...draftCardio, note: draftNote };
   const rowing = isRowingExercise(exercise);
   const elliptical = isEllipticalExercise(exercise);
-  const todaySets = setsForExercise(exercise.id).filter((set) => isCardioSet(set) && dayKey(set.createdAt) === dayKey(Date.now()));
+  const day = dayKey(editingSet ? editingSet.createdAt : Date.now());
+  const all = setsForExercise(exercise.id).filter(isCardioSet);
+  const sets = all.filter((set) => dayKey(set.createdAt) === day);
+  const previous = previousWorkoutSets(exercise.id, editingSet ? editingSet.createdAt : Date.now()).filter(isCardioSet);
   return `
-    <form class="set-entry workout-console cardio-console ${editingSet ? "editing" : ""}" data-form="set" data-id="${exercise.id}" data-kind="cardio">
-      ${editingSet ? `<div class="edit-banner"><strong>Редактирование кардио</strong><button type="button" data-action="cancel-edit">Отмена</button></div>` : ""}
+    <form class="set-entry workout-console cardio-console ${editingSet ? "editing" : ""}" data-form="set" data-id="${exercise.id}" data-kind="cardio" novalidate>
+      ${renderEditBanner(editingSet, "Редактирование кардио")}
+      ${previous.length ? `
+        <section class="previous-strip">
+          <div class="previous-strip-head"><strong>${tr("Прошлый раз", "Eelmine kord")}</strong><span>${relativeDay(previous[0].createdAt)}</span></div>
+          <div class="previous-strip-sets">${previous.map((set) => `<button type="button" data-action="apply-cardio" data-id="${set.id}"><strong>${formatDuration(cardioDurationSec(set))}</strong><small>${cardioDistanceM(set) ? formatDistanceMeters(cardioDistanceM(set)) : ""}</small></button>`).join("")}</div>
+        </section>` : ""}
       <div class="quick-row">
         ${rowing ? `<button type="button" data-action="cardio-distance" data-distance="3000">3000 м тест</button><button type="button" data-action="cardio-setting" data-setting="9">Заслонка 9</button>` : ""}
         ${elliptical ? `<button type="button" data-action="cardio-duration" data-minutes="8" data-seconds="0">8 мин разогрев</button>` : ""}
@@ -1763,67 +1130,44 @@ function renderCardioEntry(exercise, editingSet) {
         <button type="button" data-action="cardio-duration" data-minutes="20" data-seconds="0">20 мин</button>
       </div>
       <div class="input-pair cardio-pair">
-        <label class="number-control"><span>Минуты</span><input inputmode="numeric" name="minutes" min="0" required value="${values.minutes}" placeholder="13" /></label>
-        <label class="number-control"><span>Секунды</span><input inputmode="numeric" name="seconds" min="0" max="59" value="${values.seconds}" placeholder="30" /></label>
+        <label class="number-control"><span>Минуты</span><input inputmode="numeric" name="minutes" value="${esc(values.minutes)}" placeholder="13" /></label>
+        <label class="number-control"><span>Секунды</span><input inputmode="numeric" name="seconds" value="${esc(values.seconds)}" placeholder="30" /></label>
       </div>
       <div class="input-pair cardio-pair">
-        <label class="number-control"><span>Дистанция, м</span><input inputmode="numeric" name="distanceM" min="1" required value="${values.distanceM}" placeholder="${rowing ? "3000" : "1500"}" /></label>
-        <label class="number-control cardio-setting"><span>Настройка тренажёра</span><input inputmode="decimal" name="setting" value="${values.setting || ""}" placeholder="например 9" /></label>
+        <label class="number-control"><span>Дистанция, м${rowing ? "" : ` (${tr("можно пусто", "võib tühjaks jätta")})`}</span><input inputmode="numeric" name="distanceM" value="${esc(values.distanceM)}" placeholder="${rowing ? "3000" : "—"}" /></label>
+        <label class="number-control cardio-setting"><span>Настройка тренажёра</span><input inputmode="decimal" name="setting" value="${esc(values.setting)}" placeholder="${tr("например", "näiteks")} 9" /></label>
       </div>
-      <button class="note-toggle" type="button" data-action="toggle-note">${noteOpen || values.note ? "Скрыть заметку" : "+ Добавить заметку"}</button>
-      ${noteOpen || values.note ? `<label class="set-note compact-note"><textarea name="note" rows="2" placeholder="Самочувствие или настройка">${values.note || ""}</textarea></label>` : `<input type="hidden" name="note" value="">`}
+      ${renderNoteField(values.note, "Самочувствие или настройка")}
+      ${renderWhenField(editingSet)}
       ${formError ? `<p class="form-error">${formError}</p>` : ""}
       <button class="primary save-set" type="submit">${editingSet ? "Сохранить изменения" : "Записать кардио"}</button>
-      ${renderTodayCardioSets(todaySets)}
+      ${values.note ? "" : `<div class="workout-tertiary-actions"><button class="note-toggle" type="button" data-action="toggle-note">${noteOpen ? "Скрыть заметку" : "+ Добавить заметку"}</button></div>`}
+      ${sets.length ? `
+        <section class="today-workout-sets">
+          <div class="today-workout-head"><strong>${day === dayKey(Date.now()) ? "Сегодня" : formatDate(sets[0].createdAt)}</strong></div>
+          <div>${sets.map((set, index) => `<button type="button" class="workout-set-row ${set.id === lastTouchedSetId ? "just-saved" : ""} ${set.id === editingSetId ? "is-editing" : ""}" data-action="edit-set" data-id="${set.id}"><span class="set-index">${index + 1}</span><strong>${formatDuration(cardioDurationSec(set))}</strong><span class="set-kind">${cardioDetails(set, rowing)}</span><span></span><span class="edit-glyph" aria-hidden="true">›</span></button>`).join("")}</div>
+        </section>` : ""}
     </form>
   `;
 }
 
-function renderTodayCardioSets(sets) {
-  return `<section class="today-workout-sets">
-    <div class="today-workout-head"><strong>Сегодня</strong><span>${sets.length}</span></div>
-    ${sets.length ? `<div>${sets.map((set, index) => `<button type="button" class="workout-set-row ${set.id === lastTouchedSetId ? "just-saved" : ""}" data-action="edit-set" data-id="${set.id}"><span class="set-index">${index + 1}</span><strong>${formatDuration(cardioDurationSec(set))}</strong><span class="set-kind">${formatDistanceMeters(cardioDistanceM(set))}${set.setting ? ` · ${set.setting}` : ""}</span><span class="edit-glyph">›</span></button>`).join("")}</div>` : `<p>Записанных подходов пока нет</p>`}
-  </section>`;
+function cardioDetails(set, rowing) {
+  const distance = cardioDistanceM(set);
+  return [
+    distance ? formatDistanceMeters(distance) : "",
+    distance ? rowing ? `${formatDuration(rowingSplit500(set))} /500 м` : `${formatWeight(cardioSpeed(set))} км/ч` : "",
+    set.setting ? `<bdi data-user>${esc(set.setting)}</bdi>` : ""
+  ].filter(Boolean).join(" · ");
 }
 
-function renderSetComparison(exerciseId, formValues) {
-  const warmup = Boolean(formValues.warmup);
-  const index = todayStrengthIndex(exerciseId, warmup);
-  const previous = previousStrengthSets(exerciseId, warmup);
-  const target = previous[index] || null;
-  if (formValues.warmup) {
-    if (!target) {
-      return previous.length
-        ? `<div class="comparison muted">В прошлой тренировке было только ${previous.length} разм. подх. Разминка №${index + 1} новая и не влияет на прогресс.</div>`
-        : `<div class="comparison muted">Прошлых разминочных подходов пока нет. Разминка не влияет на прогресс.</div>`;
-    }
-    return `
-      <button class="comparison comparison-action muted" type="button" data-action="apply-set-comparison" data-weight="${target.weight}" data-reps="${target.reps}" data-reserve="${reserveValue(target)}" data-warmup="true" aria-label="Подставить прошлую разминку №${index + 1}">
-        <span>Прошлая разминка №${index + 1}: ${formatWeight(target.weight)} кг × ${target.reps}, ${reserveName(reserveValue(target))}</span>
-        <strong>Не влияет на прогресс</strong>
-        <small class="comparison-action-hint">Коснитесь, чтобы подставить&nbsp;›</small>
-      </button>
-    `;
-  }
-  if (!target) {
-    return previous.length
-      ? `<div class="comparison muted">В прошлой тренировке было только ${previous.length} раб. подх. Рабочий №${index + 1} новый, сравнение не строю.</div>`
-      : `<div class="comparison muted">Прошлых рабочих подходов пока нет.</div>`;
-  }
-  const weight = Number(String(formValues.weight || 0).replace(",", "."));
-  const reps = Number(formValues.reps || 0);
-  const canCompare = Number.isFinite(weight) && weight > 0 && Number.isFinite(reps) && reps > 0;
-  const current = canCompare ? adjustedScore({ weight, reps, reserve: Number(formValues.reserve || 0), warmup: false }) : null;
-  const previousScore = adjustedScore(target);
-  const delta = current == null ? null : current - previousScore;
-  const direction = delta == null ? "" : delta >= 0 ? "good" : "bad";
-  return `
-    <button class="comparison comparison-action ${direction}" type="button" data-action="apply-set-comparison" data-weight="${target.weight}" data-reps="${target.reps}" data-reserve="${reserveValue(target)}" data-warmup="false" aria-label="Подставить прошлый рабочий подход №${index + 1}">
-      <span>Прошлый рабочий №${index + 1}: ${formatWeight(target.weight)} кг × ${target.reps}, ${reserveName(reserveValue(target))}</span>
-      <strong>${delta == null ? "Введите вес и повторы" : trendText(current, previousScore)}</strong>
-      <small class="comparison-action-hint">Коснитесь, чтобы подставить&nbsp;›</small>
-    </button>
-  `;
+function cardioFeedback(set) {
+  const previous = previousWorkoutSets(set.exerciseId, set.createdAt).filter((item) => isCardioSet(item) && cardioSpeed(item) > 0);
+  if (!previous.length || !cardioSpeed(set)) return "";
+  const best = Math.max(...previous.map(cardioSpeed));
+  const change = Math.round((cardioSpeed(set) / best - 1) * 100);
+  if (change > 0) return tr(`быстрее прошлого раза на ${change}%`, `eelmisest ${change}% kiirem`);
+  if (cardioDistanceM(set) > Math.max(...previous.map(cardioDistanceM))) return tr("дистанция больше прошлой", "pikem distants kui eelmisel korral");
+  return "";
 }
 
 function strengthFormValues(form) {
@@ -1836,18 +1180,32 @@ function strengthFormValues(form) {
   };
 }
 
-function rememberStrengthForm(form) {
-  const values = strengthFormValues(form);
-  draftSet = { weight: values.weight, reps: values.reps, reserve: values.reserve, warmup: values.warmup };
-  draftNote = form.elements.note?.value || "";
+// Editing has its own draft, so re-rendering never throws away typed changes.
+function captureForm() {
+  const form = document.querySelector("[data-form='set']");
+  if (!form) return;
+  const note = form.elements.note?.value || "";
+  const values = form.dataset.kind === "strength" ? strengthFormValues(form) : {
+    minutes: form.elements.minutes.value,
+    seconds: form.elements.seconds.value,
+    distanceM: form.elements.distanceM.value,
+    setting: form.elements.setting.value
+  };
+  if (editingSetId) {
+    editDraft = { ...editDraft, ...values, note, when: form.elements.when?.value || editDraft.when };
+    return;
+  }
+  draftNote = note;
+  if (form.dataset.kind === "strength") draftSet = values;
+  else draftCardio = values;
 }
 
-function updateStrengthComparison(root) {
-  const form = root.querySelector("[data-form='set'][data-kind='strength']");
-  const comparison = form?.querySelector(".comparison");
-  if (!form || !comparison) return;
-  comparison.outerHTML = renderSetComparison(form.dataset.id, strengthFormValues(form));
-  localizeUi(form);
+function updateDraft(values) {
+  captureForm();
+  if (editingSetId) editDraft = { ...editDraft, ...values };
+  else if ("minutes" in values || "distanceM" in values || "setting" in values) draftCardio = { ...draftCardio, ...values };
+  else draftSet = { ...draftSet, ...values };
+  render();
 }
 
 function syncReserveUi(root, reserve) {
@@ -1856,7 +1214,7 @@ function syncReserveUi(root, reserve) {
   if (!form) return;
   if (form.elements.reserve) form.elements.reserve.value = value;
   form.querySelectorAll("[data-rir-value]").forEach((button) => {
-    const active = value !== "" && Number(button.dataset.rirValue) === Number(value);
+    const active = value !== "" && Number(button.dataset.rirValue) === Math.min(4, Number(value));
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   });
@@ -1865,6 +1223,9 @@ function syncReserveUi(root, reserve) {
 function finishSetEditing() {
   const returnRoute = editingReturnRoute;
   editingSetId = null;
+  editDraft = null;
+  formError = "";
+  keypadOpen = false;
   editingReturnRoute = null;
   if (returnRoute?.name === "history") {
     activeHistoryDay = returnRoute.activeHistoryDay || activeHistoryDay;
@@ -1875,162 +1236,87 @@ function finishSetEditing() {
   }
 }
 
-function applySuggestedStrengthValues(root) {
-  const form = root.querySelector("[data-form='set'][data-kind='strength']");
-  if (!form) return;
-  const warmup = Boolean(form.elements.warmup?.checked);
-  const suggestion = suggestedDraftSet(form.dataset.id, {
-    weight: form.elements.weight?.value || "",
-    reps: form.elements.reps?.value || "8",
-    reserve: "",
-    warmup
-  });
-  form.elements.weight.value = suggestion.weight;
-  form.elements.reps.value = suggestion.reps;
-  form.elements.reserve.value = suggestion.reserve;
-  if (!editingSetId) {
-    draftSet = { ...draftSet, ...suggestion };
-  }
-  strengthDraftDirty = false;
-  pendingSuggestionType = null;
-  syncReserveUi(root, suggestion.reserve);
-  updateStrengthWeightHint(form);
-  updateStrengthComparison(root);
-}
-
 function renderSetRow(set) {
-  if (isCardioSet(set)) {
-    const pace = cardioPace(set);
-    const exercise = state.exercises.find((item) => item.id === set.exerciseId);
-    const rowing = isRowingExercise(exercise);
-    return `
-      <div class="set-row cardio-row ${set.id === lastTouchedSetId ? "just-saved" : ""}" data-action="edit-set" data-id="${set.id}">
-        <strong>${formatDuration(cardioDurationSec(set))} · ${formatDistanceMeters(cardioDistanceM(set))}</strong>
-        <span>${rowing ? `Темп /500 м ${formatDuration(rowingSplit500(set))} · ${rowing3000Label(set)}` : `${formatWeight(cardioSpeed(set))} км/ч · ${formatPace(pace)}`}${set.setting ? ` · настройка ${set.setting}` : ""} · ${formatDateTime(set.createdAt)}${set.note ? ` · ${set.note}` : ""}</span>
-        <div class="set-actions">
-          <button data-action="edit-set" data-id="${set.id}" aria-label="Редактировать кардио">✎</button>
-          <button data-action="delete-set" data-id="${set.id}" aria-label="Удалить запись">×</button>
-        </div>
-      </div>
-    `;
-  }
+  const exercise = state.exercises.find((item) => item.id === set.exerciseId);
+  const cardio = isCardioSet(set);
+  const details = cardio
+    ? cardioDetails(set, isRowingExercise(exercise))
+    : set.warmup ? tr("разминка", "soojendus") : `RIR ${reserveValue(set)}`;
+  const time = new Date(set.createdAt).toLocaleTimeString(currentLanguage === "et" ? "et-EE" : "ru-RU", { hour: "2-digit", minute: "2-digit" });
   return `
-    <div class="set-row ${set.id === lastTouchedSetId ? "just-saved" : ""}" data-action="edit-set" data-id="${set.id}">
-      <strong>${formatWeight(set.weight)} кг × ${set.reps}</strong>
-      <span>${set.warmup ? "Разминка" : "Рабочий"} · ${reserveName(reserveValue(set))}${!set.warmup && !validE1rmSet(set) ? " · e1RM не считается: reps+RIR > 15" : ""} · ${formatDateTime(set.createdAt)}${set.note ? ` · ${set.note}` : ""}</span>
-      <div class="set-actions">
-        <button data-action="edit-set" data-id="${set.id}" aria-label="Редактировать подход">✎</button>
-        <button data-action="delete-set" data-id="${set.id}" aria-label="Удалить подход">×</button>
-      </div>
-    </div>
-  `;
-}
-
-function validateStrengthDraft(values) {
-  const weight = Number(String(values.weight || "").replace(",", "."));
-  const reps = Number(values.reps || 0);
-  if (!Number.isFinite(weight) || weight <= 0) return "Вес должен быть больше 0";
-  if (!Number.isInteger(reps) || reps <= 0) return "Повторы должны быть больше 0";
-  if (values.reserve === "" || values.reserve == null) return "Укажите RIR";
-  const reserve = Number(values.reserve);
-  if (!Number.isFinite(reserve) || reserve < 0) return "Запас должен быть 0 или больше";
-  return "";
-}
-
-function rirIntensity(value) {
-  const rir = reserveValue({ reserve: value });
-  if (rir <= 1) return "очень тяжело";
-  if (rir <= 3) return "тяжело";
-  if (rir <= 5) return "средне";
-  return "легко";
-}
-
-function renderTodayStrengthSetRow(set, index) {
-  return `
-    <button type="button" class="workout-set-row ${set.id === lastTouchedSetId ? "just-saved" : ""}" data-action="edit-set" data-id="${set.id}" aria-label="Редактировать подход ${index + 1}">
-      <span class="set-index">${index + 1}</span>
-      <strong>${formatWeight(set.weight)} × ${set.reps}</strong>
-      <span class="set-kind">${set.warmup ? "разминка" : `RIR ${reserveValue(set)}`}${set.note ? " · ✎" : ""}</span>
+    <button type="button" class="workout-set-row history-set ${set.warmup ? "warmup" : ""} ${set.id === lastTouchedSetId ? "just-saved" : ""}" data-action="edit-set" data-id="${set.id}">
+      <span class="set-index">${time}</span>
+      <strong>${cardio ? formatDuration(cardioDurationSec(set)) : `${formatLoad(set.weight)} × ${set.reps}`}</strong>
+      <span class="set-kind">${details}${set.note ? ` · <bdi data-user>${esc(set.note)}</bdi>` : ""}</span>
+      ${cardio ? "<span></span>" : assessmentBadge(assessSet(set, setsForExercise(set.exerciseId))) || "<span></span>"}
       <span class="edit-glyph" aria-hidden="true">›</span>
     </button>
   `;
 }
 
-function renderStrengthQuickChips(exerciseId, previous, editing = false) {
-  const previousSets = previousWorkoutSets(exerciseId).filter((set) => !isCardioSet(set));
-  const supportsCoach = coachSupported(state.exercises.find((exercise) => exercise.id === exerciseId));
-  return `
-    <div class="quick-actions coach-entry-actions ${editing || !supportsCoach ? "options-only" : ""}">
-      ${editing || !supportsCoach ? "" : `<button class="coach-button" type="button" data-action="open-coach">Тренер</button>`}
-      <button type="button" data-action="toggle-strength-options">${strengthOptionsOpen ? "Скрыть варианты" : "Другие варианты"}</button>
-    </div>
-    ${strengthOptionsOpen ? `
-      <div class="strength-options">
-        ${previous?.top && !isCardioSet(previous.top) ? `<button type="button" data-action="apply-set-chip" data-weight="${previous.top.weight}" data-reps="${previous.top.reps}" data-reserve="${reserveValue(previous.top)}" data-warmup="false">Лучший прошлый <strong>${formatWeight(previous.top.weight)} × ${previous.top.reps} · RIR ${reserveValue(previous.top)}</strong></button>` : ""}
-        ${previousSets.length ? `<div class="previous-set-options"><span>Прошлая тренировка — нажмите, чтобы подставить</span>${previousSets.map((set, index) => `<button type="button" data-action="apply-set-chip" data-weight="${set.weight}" data-reps="${set.reps}" data-reserve="${reserveValue(set)}" data-warmup="${Boolean(set.warmup)}"><small>${index + 1}</small>${formatWeight(set.weight)} × ${set.reps}<span>RIR ${reserveValue(set)}${set.warmup ? " · разминка" : ""}</span></button>`).join("")}</div>` : `<p class="muted">Прошлой тренировки пока нет.</p>`}
-      </div>
-    ` : ""}
-  `;
+function validateStrengthDraft(values, exercise) {
+  const weight = parseLoad(values.weight);
+  const reps = Number(values.reps || 0);
+  const bodyweight = exercise?.equipmentType === "bodyweight";
+  if (!Number.isFinite(weight) || weight < 0 || (weight === 0 && !bodyweight)) return "Вес должен быть больше 0";
+  if (!Number.isInteger(reps) || reps <= 0) return "Повторы должны быть больше 0";
+  if (values.reserve === "" || values.reserve == null) return values.warmup ? "" : "Укажите RIR";
+  const reserve = Number(values.reserve);
+  if (!Number.isFinite(reserve) || reserve < 0) return "Запас должен быть 0 или больше";
+  return "";
 }
 
-function openCoachSheet(root) {
-  const form = root.querySelector("[data-form='set'][data-kind='strength']");
-  if (!form || editingSetId) return;
-  rememberStrengthForm(form);
-  const draftWeight = form.elements.warmup?.checked ? null : form.elements.weight?.value;
-  const context = buildCoachContext(state, form.dataset.id, Date.now(), draftWeight);
+function openCoachSheet() {
+  if (editingSetId || route.name !== "exercise") return;
+  captureForm();
+  const context = buildCoachContext(state, route.id, Date.now(), draftSet.warmup ? null : parseLoad(draftSet.weight));
   if (!context.supported) return;
+  coachContext = context;
   coachRecommendation = recommendNextSet(context);
   coachSheetOpen = true;
   keypadOpen = false;
-  render();
-}
-
-function closeCoachSheet() {
-  coachSheetOpen = false;
-  coachRecommendation = null;
-  render();
+  openOverlay();
 }
 
 function renderCoachSheet() {
-  if (!coachRecommendation) return "";
-  const exercise = route.name === "exercise" ? state.exercises.find((item) => item.id === route.id) : null;
+  const exercise = state.exercises.find((item) => item.id === route.id);
   const view = formatCoachRecommendation(coachRecommendation, currentLanguage);
   const recommendation = coachRecommendation;
-  const reps = recommendation.reps
-    ? recommendation.reps.min === recommendation.reps.max
-      ? String(recommendation.reps.min)
-      : `${recommendation.reps.min}–${recommendation.reps.max}`
-    : null;
-  const rir = recommendation.targetRir == null
-    ? null
-    : typeof recommendation.targetRir === "object"
-      ? `${recommendation.targetRir.min}–${recommendation.targetRir.max}`
-      : String(recommendation.targetRir);
+  const range = recommendation.reps && recommendation.reps.min !== recommendation.reps.max
+    ? `${recommendation.reps.min}–${recommendation.reps.max}` : "";
+  const rir = typeof recommendation.targetRir === "object" && recommendation.targetRir
+    ? `${recommendation.targetRir.min}–${recommendation.targetRir.max}`
+    : recommendation.targetRir;
   const canApply = recommendation.weight != null && recommendation.reps != null;
+  const last = coachContext.historicalSessions.at(-1);
+  const started = todayStrengthSets(exercise.id).length > 0;
+  const warmups = canApply && !started
+    ? warmupPlan(recommendation.weight, coachContext.increment, ["barbell", "smith"].includes(exercise.equipmentType) ? exercise.barWeight : 0)
+    : [];
+  const hint = canApply ? strengthWeightHint(exercise, recommendation.weight) : "";
   return `
-    <div class="modal-backdrop coach-backdrop" data-action="close-coach">
-      <section class="modal-sheet coach-sheet" role="dialog" aria-modal="true" aria-labelledby="coach-title" onclick="event.stopPropagation()">
+    <div class="modal-backdrop coach-backdrop" data-action="close-overlay">
+      <section class="modal-sheet coach-sheet" role="dialog" aria-modal="true" aria-labelledby="coach-title">
         <div class="coach-sheet-head">
           <div><span>${view.title}</span><h2 id="coach-title">${view.action}</h2></div>
-          <button type="button" data-action="close-coach" aria-label="${view.copy.close}">×</button>
+          <button type="button" data-action="close-overlay" aria-label="${view.copy.close}">×</button>
         </div>
-        ${recommendation.weight != null ? `
-          <div class="coach-prescription">
-            <strong>${formatWeight(recommendation.weight)} кг × ${reps}</strong>
-            ${exercise?.equipmentType === "dumbbell" ? `<small>${strengthWeightHint(exercise, recommendation.weight)}</small>` : ""}
-            <span>${view.copy.targetRir}: ${rir}</span>
-          </div>
-        ` : ""}
+        ${canApply ? `
+          <div class="coach-goal">
+            <small>${view.copy.goal}</small>
+            <strong>${formatLoad(recommendation.weight)} <i>кг</i> × ${recommendation.targetReps}</strong>
+            <span>${range ? `${view.copy.range} ${range} · ` : ""}RIR ${rir}</span>
+            ${hint ? `<em>${hint}</em>` : ""}
+          </div>` : ""}
         <p class="coach-explanation">${view.explanation}</p>
-        <div class="coach-confidence"><span>${view.copy.confidenceLabel}</span><strong>${view.confidence}</strong><small>${view.confidenceHint}</small></div>
-        <p class="coach-safety">${view.copy.safety}</p>
-        ${recommendation.action === "finish" ? `<p class="coach-finish-hint">${view.copy.finishHint}</p>` : ""}
+        ${last ? `<div class="coach-facts"><span>${view.copy.last} · ${relativeDay(last.date)}</span><p>${last.sets.map((set) => `<b>${formatLoad(set.weight)} × ${set.reps}<small>RIR ${set.rir}</small></b>`).join("")}</p></div>` : ""}
+        ${warmups.length ? `<div class="coach-facts"><span>${view.copy.warmup}</span><p>${warmups.map((set) => `<button type="button" data-action="apply-set-chip" data-weight="${set.weight}" data-reps="${set.reps}" data-warmup="true">${formatLoad(set.weight)} × ${set.reps}</button>`).join("")}</p></div>` : ""}
         ${!canApply && recommendation.action === "insufficient_data" ? `<p class="muted">${view.copy.noApply}</p>` : ""}
+        ${recommendation.action === "finish" ? `<p class="muted">${view.copy.finishHint}</p>` : ""}
         <div class="coach-actions">
-          ${canApply ? `<button class="primary" type="button" data-action="apply-coach">${view.copy.apply}</button>` : ""}
-          <button type="button" data-action="close-coach">${view.copy.close}</button>
+          ${canApply ? `<button class="primary" type="button" data-action="apply-coach">${view.copy.apply}</button>` : `<button type="button" data-action="close-overlay">${view.copy.close}</button>`}
         </div>
+        <p class="coach-safety">${view.copy.confidenceLabel}: ${view.confidence.toLowerCase()}, ${view.confidenceHint}. ${view.copy.safety}</p>
       </section>
     </div>
   `;
@@ -2038,71 +1324,62 @@ function renderCoachSheet() {
 
 function applyCoachRecommendation() {
   if (!coachRecommendation?.weight || !coachRecommendation.reps) return;
-  const targetRir = typeof coachRecommendation.targetRir === "object"
-    ? coachRecommendation.targetRir.min
-    : coachRecommendation.targetRir;
+  // RIR stays empty: it must describe the set that was really done.
   draftSet = {
     weight: String(coachRecommendation.weight),
-    reps: String(coachRecommendation.reps.max),
-    reserve: Number(targetRir ?? 2),
+    reps: String(coachRecommendation.targetReps),
+    reserve: "",
     warmup: false
   };
-  strengthDraftDirty = false;
-  pendingSuggestionType = null;
+  closeOverlay();
+}
+
+// Dialogs own a history entry, so the Android back gesture closes the dialog
+// and not the screen underneath it.
+function overlayOpen() {
+  return Boolean(coachSheetOpen || editingExerciseId || exerciseFormOpen);
+}
+
+function clearOverlay() {
   coachSheetOpen = false;
   coachRecommendation = null;
+  coachContext = null;
+  editingExerciseId = null;
+  exerciseFormOpen = false;
+}
+
+function openOverlay() {
+  exerciseMenuOpen = false;
+  window.history.pushState({ trainingLogRoute: route, overlay: true, scrollY: window.scrollY }, "");
   render();
 }
 
-function renderKeypad() {
-  const decimalDisabled = activeSetField === "reps" ? "disabled" : "";
-  return `
-    <div class="keypad" aria-label="Цифровой ввод">
-      <div class="keypad-head"><strong>${activeSetField === "reps" ? "Повторы" : "Вес"}</strong><button type="button" data-action="close-keypad">Готово</button></div>
-      ${["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((key) => `<button type="button" data-key="${key}">${key}</button>`).join("")}
-      <button type="button" data-key="clear">C</button>
-      <button type="button" data-key="0">0</button>
-      <button type="button" data-key="dot" ${decimalDisabled}>,</button>
-      <button type="button" data-key="back" class="wide-key">⌫</button>
-      <button type="button" data-action="toggle-keyboard" class="wide-key ${nativeKeyboard ? "active" : ""}">${nativeKeyboard ? "Скрыть клавиатуру" : "Клавиатура"}</button>
-    </div>
-  `;
+function closeOverlay() {
+  clearOverlay();
+  render();
+  if (window.history.state?.overlay) window.history.back();
 }
 
-function applyStrengthPreset(root, source) {
-  const form = root.querySelector("[data-form='set'][data-kind='strength']");
-  if (!form) return;
-  form.elements.weight.value = source.dataset.weight;
-  form.elements.reps.value = source.dataset.reps;
-  const reserve = source.dataset.reserve === "" || source.dataset.reserve == null ? "" : Number(source.dataset.reserve);
-  form.elements.reserve.value = reserve;
-  if (source.dataset.warmup != null) form.elements.warmup.checked = source.dataset.warmup === "true";
-  form.querySelectorAll("[data-action='set-type']").forEach((typeButton) => {
-    const active = typeButton.dataset.warmup === String(form.elements.warmup.checked);
-    typeButton.classList.toggle("active", active);
-    typeButton.setAttribute("aria-pressed", String(active));
-  });
-  if (!editingSetId) {
-    draftSet = {
-      ...draftSet,
-      weight: source.dataset.weight,
-      reps: source.dataset.reps,
-      reserve,
-      warmup: form.elements.warmup.checked
-    };
-  }
-  strengthDraftDirty = false;
-  pendingSuggestionType = null;
-  syncReserveUi(root, reserve);
-  updateStrengthWeightHint(form);
-  refreshStrengthValidity(form);
-  updateStrengthComparison(root);
+function renderKeypad() {
+  const weight = activeSetField === "weight";
+  const digit = (key) => `<button type="button" data-key="${key}">${key}</button>`;
+  return `
+    <div class="keypad" role="group" aria-label="Цифровой ввод">
+      ${["1", "2", "3"].map(digit).join("")}<button type="button" data-key="back" class="side" aria-label="${tr("Стереть", "Kustuta")}">⌫</button>
+      ${["4", "5", "6"].map(digit).join("")}<button type="button" data-action="toggle-keyboard" class="side ${nativeKeyboard ? "active" : ""}" aria-label="Клавиатура">⌨</button>
+      ${["7", "8", "9"].map(digit).join("")}<button type="button" data-action="${weight ? "keypad-next" : "close-keypad"}" class="side go">${weight ? tr("Повт. →", "Kord. →") : tr("Готово", "Valmis")}</button>
+      <button type="button" data-key="dot" ${weight ? "" : "disabled"}>,</button>${digit("0")}<button type="button" data-key="clear">C</button>
+    </div>
+  `;
 }
 
 function refreshStrengthValidity(form) {
   const button = form?.querySelector(".save-set");
   if (!button) return;
-  button.disabled = Boolean(validateStrengthDraft(strengthFormValues(form)));
+  const values = strengthFormValues(form);
+  const invalid = validateStrengthDraft(values, state.exercises.find((item) => item.id === form.dataset.id));
+  button.disabled = Boolean(invalid);
+  button.textContent = localizeText(saveLabel(values, editingSetId, invalid));
 }
 
 function updateStrengthWeightHint(form) {
@@ -2121,119 +1398,6 @@ function updateExerciseWeightSemantics(form) {
   if (hint) hint.textContent = localizeText(paired
     ? "Для пары указывается сумма двух одинаковых гантелей; шаг тоже общий для пары."
     : "Используется только для локальных рекомендаций силовых подходов.");
-}
-
-function renderMiniProgress(exerciseId) {
-  const sessions = progressForExercise(exerciseId);
-  if (sessions.length < 1) return `<p class="muted">Запишите хотя бы один подход.</p>`;
-  const cardio = sessions.some((s) => s.type === "cardio");
-  const id = `chart-${chartRefs.length}`;
-  chartRefs.push({
-    id,
-    values: sessions.map((s) => s.score),
-    labels: sessions.map((s) => formatDate(s.date)),
-    type: "line",
-    pointValues: cardio ? null : sessions.map((s) => s.avgReserve),
-    details: sessions.map((s) => cardio
-      ? `${formatDate(s.date)} · ${formatWeight(s.score)} производительность · ${formatDistanceKm(s.distanceKm)}`
-      : `${formatDate(s.date)} · e1RM ${s.bestSessionE1RM ? formatWeight(s.bestSessionE1RM) : "—"} кг · ${formatWeight(s.avgReserve)} RIR`)
-  });
-  return `<canvas class="chart" id="${id}" height="190"></canvas>`;
-}
-
-function renderSparkline(values) {
-  const clean = values.filter((value) => Number.isFinite(Number(value))).slice(-6);
-  if (clean.length < 2) return `<div class="sparkline empty"></div>`;
-  const width = 180;
-  const height = 42;
-  const max = Math.max(...clean);
-  const min = Math.min(...clean);
-  const range = max - min || 1;
-  const points = clean.map((value, index) => {
-    const x = clean.length === 1 ? width / 2 : (index / (clean.length - 1)) * width;
-    const y = height - ((value - min) / range) * (height - 8) - 4;
-    return { x, y };
-  });
-  const polyline = points.map(({ x, y }) => `${formatWeight(x).replace(",", ".")},${formatWeight(y).replace(",", ".")}`).join(" ");
-  return `
-    <svg class="sparkline" viewBox="0 0 ${width} ${height}" role="img" aria-label="Короткий график прогресса">
-      <polyline points="${polyline}" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
-      ${points.map(({ x, y }, index) => `<circle cx="${formatWeight(x).replace(",", ".")}" cy="${formatWeight(y).replace(",", ".")}" r="${index === points.length - 1 ? "4.8" : "3.6"}" />`).join("")}
-    </svg>
-  `;
-}
-
-function renderCompactProgressCard(exercise) {
-  const sessions = progressForExercise(exercise.id);
-  const last = sessions.at(-1);
-  const previous = sessions.at(-2);
-  const cardio = isCardioExercise(exercise);
-  const values = cardio ? sessions.map((session) => session.score) : sessions.map((session) => session.bestSessionE1RM).filter(Boolean);
-  const main = cardio
-    ? last ? `Производительность ${formatWeight(last.performanceScore || last.score)}` : "Недостаточно данных"
-    : last?.bestSessionE1RM ? `Расч. максимум ${formatWeight(last.bestSessionE1RM)} кг` : "Недостаточно данных";
-  const trend = sessions.length < 2
-    ? "Недостаточно данных для тренда"
-    : sessions.length === 2
-      ? "Тренд предварительный"
-      : cardio ? trendText(last.score, previous.score) : e1rmDeltaText(last, previous);
-  return `
-    <section class="panel compact-progress-card">
-      <div>
-        <span>Прогресс упражнения</span>
-        <strong>${main}</strong>
-        <small>${trend}</small>
-      </div>
-      ${renderSparkline(values)}
-      <button data-action="progress-exercise" data-id="${exercise.id}">Подробнее</button>
-    </section>
-  `;
-}
-
-function e1rmDeltaText(last, previous) {
-  if (!last) return "Недостаточно данных";
-  if (!previous) return "первая тренировка";
-  if (!previous.bestSessionE1RM) return "нет корректного сравнения";
-  const delta = last.bestSessionE1RM - previous.bestSessionE1RM;
-  if (Math.abs(delta) < 0.05) return "без изменений к прошлой тренировке";
-  return `${delta > 0 ? "+" : "−"}${formatWeight(Math.abs(delta))} кг к прошлой тренировке`;
-}
-
-function strengthDeltaClass(last, previous) {
-  if (!last || !previous || !previous.bestSessionE1RM) return "";
-  const delta = last.bestSessionE1RM - previous.bestSessionE1RM;
-  if (Math.abs(delta) < 0.05) return "";
-  return delta > 0 ? "good" : "bad";
-}
-
-function strengthTrendWarning(sessions) {
-  if (sessions.length <= 1) return "Пока есть только одна тренировка. Тренд появится после следующей.";
-  if (sessions.length === 2) return "Тренд предварительный: всего 2 тренировки. Линия показывает только изменение между двумя точками, а не устойчивую тенденцию.";
-  return "Тренд считается по истории упражнения.";
-}
-
-function strengthInsight(last, previous, sessions) {
-  if (!previous) return "Есть первая точка. Следующая тренировка даст сравнение силы, тяжёлых подходов, тоннажа и запаса.";
-  const parts = [];
-  if (last.bestSessionE1RM && previous.bestSessionE1RM) {
-    const delta = last.bestSessionE1RM - previous.bestSessionE1RM;
-    if (delta > 0.05) parts.push(`Сила выросла: расчётный максимум +${formatWeight(delta)} кг.`);
-    else if (delta < -0.05) parts.push(`Расчётный максимум снизился на ${formatWeight(Math.abs(delta))} кг. Это может быть усталость, меньший запас или обычное колебание.`);
-    else parts.push("Расчётный максимум почти не изменился.");
-  } else {
-    parts.push("Для корректного сравнения силы пока не хватает валидных подходов.");
-  }
-  const hardDelta = last.hardSets - previous.hardSets;
-  if (hardDelta > 0) parts.push(`Качественный объём вырос: +${hardDelta} тяж. подх.`);
-  else if (hardDelta < 0) parts.push(`Тяжёлых подходов меньше: ${hardDelta} к прошлой тренировке.`);
-  const tonnageDelta = last.tonnage - previous.tonnage;
-  if (tonnageDelta > 0) parts.push(`Тоннаж вырос на ${formatWeight(tonnageDelta)} кг.`);
-  else if (tonnageDelta < 0) parts.push(`Тоннаж ниже на ${formatWeight(Math.abs(tonnageDelta))} кг.`);
-  const reserveDelta = last.avgReserve - previous.avgReserve;
-  if (reserveDelta < -0.05) parts.push(`Средний запас снизился до ${formatWeight(last.avgReserve)} RIR — работа стала ближе к отказу.`);
-  else if (reserveDelta > 0.05) parts.push(`Средний запас вырос до ${formatWeight(last.avgReserve)} RIR — тренировка была дальше от отказа.`);
-  if (sessions.length === 2) parts.push("Вывод предварительный: истории пока мало.");
-  return parts.join(" ");
 }
 
 function signedMetric(value, suffix = "") {
@@ -2316,532 +1480,297 @@ function renderStrengthChanges(last, previous, sessions) {
   `;
 }
 
-function strengthChartConfig(tab, sessions) {
-  const configs = {
-    strength: {
-      title: "Расчётный максимум",
-      subtitle: "Лучший e1RM за тренировку.",
-      type: "line",
-      values: sessions.map((s) => s.bestSessionE1RM),
-      details: sessions.map((s) => `${formatDate(s.date)} · e1RM ${s.bestSessionE1RM ? formatWeight(s.bestSessionE1RM) : "—"} кг`)
-    },
-    hard: {
-      title: "Тяжёлые подходы",
-      subtitle: "Рабочие подходы с запасом 0–3 RIR.",
-      type: "bar",
-      values: sessions.map((s) => s.hardSets),
-      details: sessions.map((s) => `${formatDate(s.date)} · ${s.hardSets} тяж. подх.`)
-    },
-    tonnage: {
-      title: "Тоннаж",
-      subtitle: "Сумма вес × повторения без разминки.",
-      type: "bar",
-      values: sessions.map((s) => s.tonnage),
-      details: sessions.map((s) => `${formatDate(s.date)} · ${formatWeight(s.tonnage)} кг`)
-    },
-    rir: {
-      title: "Средний запас",
-      subtitle: "Меньше = ближе к отказу. Само по себе снижение не является ухудшением.",
-      type: "line",
-      values: sessions.map((s) => s.avgReserve),
-      details: sessions.map((s) => `${formatDate(s.date)} · ${formatWeight(s.avgReserve)} RIR`)
-    }
-  };
-  return configs[tab] || configs.strength;
-}
-
-function renderStrengthChartTabs(active) {
-  const tabs = [
-    ["strength", "Сила"],
-    ["hard", "Тяжёлые подходы"],
-    ["tonnage", "Тоннаж"],
-    ["rir", "Запас"]
-  ];
-  return `<div class="progress-tabs">${tabs.map(([key, title]) => `<button class="${active === key ? "active" : ""}" data-action="progress-tab" data-tab="${key}">${title}</button>`).join("")}</div>`;
-}
-
-function renderStrengthSessionSummary(session) {
-  const key = `${session.date}:${session.top?.exerciseId || ""}`;
-  const warmupsOpen = expandedProgressWarmups.has(key);
-  const workList = session.workingSets.map((set) => {
-    const excluded = !validE1rmSet(set);
-    return `<li>${formatWeight(set.weight)} × ${set.reps} @RIR ${reserveValue(set)}${excluded ? ` <small>e1RM не считается: reps+RIR &gt; 15</small>` : ""}</li>`;
+function trendChart({ values, labels, details, records = new Set(), type = "line", invert = false, format = formatWeight }) {
+  const limit = 24;
+  const offset = Math.max(0, values.length - limit);
+  const shown = values.slice(offset);
+  const W = 360;
+  const H = 190;
+  const pad = { l: 44, r: 14, t: 18, b: 26 };
+  const width = W - pad.l - pad.r;
+  const height = H - pad.t - pad.b;
+  let max = Math.max(...shown);
+  let min = type === "bar" ? 0 : Math.min(...shown);
+  if (type !== "bar") {
+    const margin = (max - min) * 0.15 || Math.abs(max) * 0.05 || 1;
+    max += margin;
+    min = Math.max(0, min - margin);
+  }
+  const range = max - min || 1;
+  const slot = width / shown.length;
+  const x = (index) => type === "bar" || shown.length === 1 ? pad.l + slot * (index + 0.5) : pad.l + 6 + ((width - 12) * index) / (shown.length - 1);
+  const y = (value) => pad.t + (invert ? (value - min) / range : 1 - (value - min) / range) * height;
+  const n = (value) => value.toFixed(1);
+  const points = shown.map((value, index) => `${n(x(index))},${n(y(value))}`);
+  const lastIndex = shown.length - 1;
+  const labelStep = Math.max(1, Math.ceil(shown.length / 4));
+  const axis = [0, 0.5, 1].map((share) => {
+    const value = min + range * share;
+    return `<line x1="${pad.l}" x2="${W - pad.r}" y1="${n(y(value))}" y2="${n(y(value))}" /><text x="${pad.l - 7}" y="${n(y(value) + 3.5)}" text-anchor="end">${format(value)}</text>`;
   }).join("");
-  const warmups = session.warmupSets.map((set) => `<li>${formatWeight(set.weight)} × ${set.reps} @RIR ${reserveValue(set)}</li>`).join("");
+  const base = pad.t + height;
   return `
-    <article class="session-summary strength-session">
-      <div>
-        <strong>${formatDate(session.date)}</strong>
-        <span>e1RM: ${session.bestSessionE1RM ? `${formatWeight(session.bestSessionE1RM)} кг` : "—"} · тяжёлые: ${session.hardSets} · тоннаж: ${formatWeight(session.tonnage)} кг · запас: ${formatWeight(session.avgReserve)} RIR</span>
-      </div>
-      <ul class="set-compact-list">${workList || "<li>Рабочих подходов нет.</li>"}</ul>
-      ${session.warmupSets.length ? `<button class="ghost compact-toggle" data-action="toggle-progress-warmup" data-key="${key}">${warmupsOpen ? "Скрыть разминку" : "Показать разминку"}</button>` : ""}
-      ${warmupsOpen ? `<ul class="set-compact-list warmup-list">${warmups}</ul>` : ""}
-    </article>
+    <figure class="trend">
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${details.at(-1)}">
+        <defs><linearGradient id="trend-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" class="fill-top" /><stop offset="1" class="fill-bottom" /></linearGradient></defs>
+        <g class="trend-axis">${axis}</g>
+        ${type === "bar"
+          ? shown.map((value, index) => `<rect class="trend-bar ${index === lastIndex ? "last" : ""}" x="${n(x(index) - Math.min(18, slot * 0.32))}" y="${n(y(value))}" width="${n(Math.min(36, slot * 0.64))}" height="${n(Math.max(1, base - y(value)))}" rx="4" />`).join("")
+          : `<polygon class="trend-area" points="${n(x(0))},${base} ${points.join(" ")} ${n(x(lastIndex))},${base}" /><polyline class="trend-line" points="${points.join(" ")}" />
+             ${shown.map((value, index) => records.has(index + offset)
+               ? `<text class="trend-star" x="${n(x(index))}" y="${n(y(value) + 5.5)}" text-anchor="middle">★</text>`
+               : `<circle class="trend-dot ${index === lastIndex ? "last" : ""}" cx="${n(x(index))}" cy="${n(y(value))}" r="${index === lastIndex ? 5 : 3.5}" />`).join("")}`}
+        <g class="trend-labels">${labels.slice(offset).map((text, index) => (index === lastIndex || (index % labelStep === 0 && lastIndex - index >= labelStep * 0.7))
+          ? `<text x="${n(x(index))}" y="${H - 7}" text-anchor="${index === lastIndex && shown.length > 1 ? "end" : index === 0 && shown.length > 1 ? "start" : "middle"}">${text}</text>` : "").join("")}</g>
+        ${shown.map((_, index) => `<rect class="trend-hit" data-detail="${details[index + offset]}" x="${n(pad.l + slot * index)}" y="0" width="${n(slot)}" height="${H}" />`).join("")}
+      </svg>
+      <figcaption>${details.at(-1)}</figcaption>
+    </figure>
   `;
 }
 
-function selectedProgressFirst(tracked, selectedId) {
-  return [
-    ...tracked.filter(({ exercise }) => exercise.id === selectedId),
-    ...tracked.filter(({ exercise }) => exercise.id !== selectedId)
-  ];
-}
-
-function renderStrengthProgress(selected, tracked) {
-  const sessions = progressForExercise(selected.id);
-  const last = sessions.at(-1);
-  const previous = sessions.at(-2);
-  const chartSessions = sessions.filter((s) => progressChartTab !== "strength" || s.bestSessionE1RM > 0);
-  const chartConfig = strengthChartConfig(progressChartTab, chartSessions);
-  const chartId = `chart-${chartRefs.length}`;
-  if (chartSessions.length) {
-    chartRefs.push({
-      id: chartId,
-      values: chartConfig.values,
-      labels: chartSessions.map((s) => formatDate(s.date)),
-      type: chartConfig.type,
-      neutral: progressChartTab !== "strength",
-      details: chartConfig.details
-    });
-  }
-  return `
-    <section class="progress-hero">
-      <div>
-        <p class="eyebrow">Прогресс</p>
-        <h1>${selected.name}</h1>
-        <div class="progress-subline">
-          <span>${sessions.length} трен.</span>
-          <span>${setsForExercise(selected.id).length} подх.</span>
-          <span>${label(equipment, selected.equipmentType)}</span>
-        </div>
-      </div>
-      <div class="progress-score ${strengthDeltaClass(last, previous)}">
-        <span>Расчётный максимум</span>
-        <strong>${last?.bestSessionE1RM ? `${formatWeight(last.bestSessionE1RM)} кг` : "—"}</strong>
-        <small>${e1rmDeltaText(last, previous)}</small>
-      </div>
-    </section>
-    <section class="progress-picker-shell">
-      <div class="section-head"><h2>Выбор упражнения</h2><span class="legend-dot">${tracked.length} с историей</span></div>
-      <div class="progress-picker">
-        ${selectedProgressFirst(tracked, selected.id).map(({ exercise, sessions: itemSessions }) => {
-          const itemLast = itemSessions.at(-1);
-          const itemPrev = itemSessions.at(-2);
-          return `
-            <button class="${exercise.id === selected.id ? "active" : ""}" data-action="select-progress-card" data-id="${exercise.id}">
-              <span>${exercise.name}</span>
-              <strong>${itemLast ? isCardioExercise(exercise) ? formatWeight(itemLast.score) : itemLast.bestSessionE1RM ? `${formatWeight(itemLast.bestSessionE1RM)} кг` : "—" : "—"}</strong>
-              <small>${isCardioExercise(exercise) ? itemLast && itemPrev ? trendText(itemLast.score, itemPrev.score) : `${itemSessions.length} трен.` : e1rmDeltaText(itemLast, itemPrev)}</small>
-            </button>
-          `;
-        }).join("")}
-      </div>
-    </section>
-    <section class="progress-mosaic">
-      <div class="metric-tile strength"><span>Макс. вес</span><strong>${last ? `${formatWeight(last.maxWorkingWeight)} кг` : "—"}</strong><p>Среди рабочих подходов.</p></div>
-      <div class="metric-tile volume"><span>Тяжёлые подходы</span><strong>${last ? last.hardSets : "—"}</strong><p>Рабочие подходы с запасом 0–3.</p></div>
-      <div class="metric-tile reserve"><span>Средний запас</span><strong>${last ? `${formatWeight(last.avgReserve)} RIR` : "—"}</strong><p>Меньше = ближе к отказу.</p></div>
-      <div class="metric-tile stability"><span>Тоннаж</span><strong>${last ? `${formatWeight(last.tonnage)} кг` : "—"}</strong><p>Без разминки.</p></div>
-    </section>
-    ${last ? renderStrengthChanges(last, previous, sessions) : ""}
-    <section class="chart-panel primary-chart">
-      <div class="section-head"><h2>${chartConfig.title}</h2><span class="legend-dot">${chartConfig.subtitle}</span></div>
-      ${renderStrengthChartTabs(progressChartTab)}
-      ${chartSessions.length > 1 ? `<canvas class="chart" id="${chartId}" height="250"></canvas><p class="muted">${strengthTrendWarning(sessions)}</p>` : `<p class="muted">${strengthTrendWarning(sessions)}</p>`}
-    </section>
-    <section class="panel">
-      <h2>Последние тренировки</h2>
-      ${sessions.length ? `<div class="session-list">${sessions.slice(-6).reverse().map(renderStrengthSessionSummary).join("")}</div>` : `<p class="muted">Нет данных.</p>`}
-    </section>
-  `;
-}
-
-function rowingTrendWarning(sessions) {
-  if (sessions.length <= 1) return "Пока есть только одна тренировка. Сравнение появится после следующей.";
-  if (sessions.length === 2) return "Тренд предварительный: всего 2 тренировки. Линия показывает только изменение между двумя точками, а не устойчивую тенденцию.";
-  return "";
-}
-
-function rowingInsight(last, previous, sessions) {
-  const distanceText = formatDistanceKm(last.distanceKm);
-  const durationText = formatDuration(last.durationSec);
-  const paceText = formatDuration(last.pace500Sec);
-  const projectedText = formatDuration(last.projected3000Sec);
-  if (!previous) {
-    return `Первая точка по гребле: ${distanceText} за ${durationText}, средний темп ${paceText}/500 м. 3000 м по этому темпу — ${projectedText}. Сравнение появится после следующей тренировки.`;
-  }
-  const parts = [];
-  const performanceDelta = last.performanceScore - previous.performanceScore;
-  if (Math.abs(performanceDelta) < 0.05) parts.push("Производительность почти не изменилась.");
-  else parts.push(`Производительность ${performanceDelta > 0 ? "выросла" : "снизилась"} на ${formatWeight(Math.abs(performanceDelta))}.`);
-
-  const paceDelta = last.pace500Sec - previous.pace500Sec;
-  if (Math.abs(paceDelta) >= 0.5) {
-    parts.push(`Темп ${paceDelta < 0 ? "улучшился" : "стал медленнее"} на ${Math.round(Math.abs(paceDelta))} сек/500 м.`);
-  } else {
-    parts.push("Темп почти не изменился.");
-  }
-
-  const distanceDeltaM = last.distanceM - previous.distanceM;
-  if (Math.abs(distanceDeltaM) >= 1) {
-    parts.push(`Дистанция ${distanceDeltaM > 0 ? "выросла" : "стала меньше"} на ${formatDistanceMeters(Math.abs(distanceDeltaM))}.`);
-  }
-
-  const projectedDelta = last.projected3000Sec - previous.projected3000Sec;
-  if (Math.abs(projectedDelta) >= 0.5) {
-    parts.push(`Расчётные 3000 м ${projectedDelta < 0 ? "быстрее" : "медленнее"} на ${Math.round(Math.abs(projectedDelta))} сек.`);
-  }
-
-  if (sessions.length === 2) parts.push("Тренд предварительный: всего 2 тренировки.");
-  return parts.join(" ");
-}
-
-function rowingChartConfig(tab, sessions) {
-  const configs = {
-    performance: {
-      title: "Производительность",
-      subtitle: "Больше = лучше.",
-      type: "line",
-      values: sessions.map((s) => s.performanceScore),
-      details: sessions.map((s) => `${formatDate(s.date)} · производительность ${formatWeight(s.performanceScore)} · ${formatDistanceKm(s.distanceKm)}`),
-      yFormat: formatWeight
-    },
-    pace: {
-      title: "Темп /500 м",
-      subtitle: "Ниже = быстрее.",
-      type: "line",
-      invert: true,
-      values: sessions.map((s) => s.pace500Sec),
-      details: sessions.map((s) => `${formatDate(s.date)} · темп ${formatDuration(s.pace500Sec)}/500 м · ${formatDuration(s.durationSec)}`),
-      yFormat: formatDuration
-    },
-    distance: {
-      title: "Дистанция",
-      subtitle: "Дистанция за сессию.",
-      type: "bar",
-      neutral: true,
-      values: sessions.map((s) => s.distanceKm),
-      details: sessions.map((s) => `${formatDate(s.date)} · ${formatDistanceKm(s.distanceKm)} · ${formatDuration(s.durationSec)}`),
-      yFormat: (value) => `${formatWeight(value)} км`
-    },
-    projected3000: {
-      title: "3000 м",
-      subtitle: "Расчётное время на 3000 м по текущему среднему темпу. Ниже = лучше.",
-      type: "line",
-      invert: true,
-      values: sessions.map((s) => s.projected3000Sec),
-      details: sessions.map((s) => `${formatDate(s.date)} · 3000 м по темпу ${formatDuration(s.projected3000Sec)} · темп ${formatDuration(s.pace500Sec)}/500 м`),
-      yFormat: formatDuration
-    }
+function renderSparkline(values, invert = false) {
+  const clean = values.filter((value) => Number.isFinite(value)).slice(-10);
+  if (clean.length < 2) return `<svg class="spark" viewBox="0 0 96 34" aria-hidden="true"></svg>`;
+  const max = Math.max(...clean);
+  const min = Math.min(...clean);
+  const point = (value, index) => {
+    const share = max === min ? 0.5 : (value - min) / (max - min);
+    return [4 + (88 * index) / (clean.length - 1), 5 + (invert ? share : 1 - share) * 24].map((item) => item.toFixed(1));
   };
-  return configs[tab] || configs.performance;
+  const [cx, cy] = point(clean.at(-1), clean.length - 1);
+  return `<svg class="spark" viewBox="0 0 96 34" aria-hidden="true"><polyline points="${clean.map((value, index) => point(value, index).join(",")).join(" ")}" /><circle cx="${cx}" cy="${cy}" r="3.4" /></svg>`;
 }
 
-function renderRowingChartTabs(active) {
-  const tabs = [
-    ["performance", "Индекс"],
-    ["pace", "Темп"],
-    ["distance", "Дистанция"],
-    ["projected3000", "3000 м"]
-  ];
-  return `<div class="progress-tabs rowing-tabs">${tabs.map(([key, title]) => `<button class="${active === key ? "active" : ""}" data-action="cardio-progress-tab" data-tab="${key}">${title}</button>`).join("")}</div>`;
-}
-
-function renderRowingSessionSummary(session) {
-  const sessions = progressForExercise(session.top.exerciseId);
-  const bestScore = Math.max(...sessions.map((item) => item.performanceScore));
-  const best = Math.abs(session.performanceScore - bestScore) < 0.05;
-  const settingsText = session.settings.length ? `настройка ${session.settings.join(", ")}` : "настройка не указана";
-  return `
-    <article class="session-summary rowing-session">
-      <div>
-        <strong>${formatDate(session.date)}${best ? " · лучший" : ""}</strong>
-        <span>${session.count} зап. · ${settingsText}</span>
-      </div>
-      <div>
-        <strong>${formatDistanceKm(session.distanceKm)} · ${formatDuration(session.durationSec)} · темп ${formatDuration(session.pace500Sec)}/500 м</strong>
-        <span>3000 м по темпу: ${formatDuration(session.projected3000Sec)} · Производительность: ${formatWeight(session.performanceScore)}</span>
-      </div>
-    </article>
-  `;
-}
-
-function renderRowingProgress(selected, tracked) {
-  const sessions = progressForExercise(selected.id);
-  const last = sessions.at(-1);
-  const previous = sessions.at(-2);
-  const delta = last && previous ? last.performanceScore - previous.performanceScore : null;
-  const chartSessions = sessions.filter((s) => Number.isFinite(Number(s.performanceScore)));
-  const chartConfig = rowingChartConfig(cardioProgressTab, chartSessions);
-  const chartId = `chart-${chartRefs.length}`;
-  if (chartSessions.length) {
-    chartRefs.push({
-      id: chartId,
-      values: chartConfig.values,
-      labels: chartSessions.map((s) => formatDate(s.date)),
-      type: chartConfig.type,
-      invert: chartConfig.invert,
-      neutral: chartConfig.neutral,
-      details: chartConfig.details,
-      yFormat: chartConfig.yFormat
-    });
+// One headline metric per exercise, so every screen judges progress the same way.
+function headlineMetric(exercise, sessions) {
+  if (isCardioExercise(exercise)) {
+    if (sessions.some((session) => session.distanceM > 0)) {
+      return isRowingExercise(exercise)
+        ? { title: tr("Темп на 500 м", "Tempo 500 m kohta"), invert: true, value: (session) => session.pace500Sec, format: formatDuration, unit: "" }
+        : { title: tr("Средняя скорость", "Keskmine kiirus"), value: (session) => session.speedKmh || null, format: formatWeight, unit: tr("км/ч", "km/h") };
+    }
+    return { title: tr("Время", "Aeg"), value: (session) => session.durationSec, format: formatDuration, unit: "" };
   }
-  return `
-    <section class="progress-hero rowing-hero">
-      <div>
-        <p class="eyebrow">Прогресс</p>
-        <h1>Гребля</h1>
-        <div class="progress-subline">
-          <span>${sessions.length} трен.</span>
-          <span>${setsForExercise(selected.id).length} зап.</span>
-          <span>Кардио</span>
-        </div>
-      </div>
-      <div class="progress-score ${deltaClass(delta)}">
-        <span>Производительность</span>
-        <strong>${last ? formatWeight(last.performanceScore) : "—"}</strong>
-        <small class="${deltaClass(delta)}">${performanceDeltaText(last, previous)}</small>
-      </div>
-    </section>
-    <section class="progress-picker-shell">
-      <div class="section-head"><h2>Выбор упражнения</h2><span class="legend-dot">${tracked.length} с историей</span></div>
-      <div class="progress-picker">
-        ${selectedProgressFirst(tracked, selected.id).map(({ exercise, sessions: itemSessions }) => {
-          const itemLast = itemSessions.at(-1);
-          const itemPrev = itemSessions.at(-2);
-          const itemDelta = itemLast && itemPrev ? itemLast.score - itemPrev.score : null;
-          return `
-            <button class="${exercise.id === selected.id ? "active" : ""}" data-action="select-progress-card" data-id="${exercise.id}">
-              <span>${exercise.name}</span>
-              <strong>${itemLast ? formatWeight(itemLast.performanceScore || itemLast.score) : "—"}</strong>
-              <small>${itemDelta == null ? `${itemSessions.length} трен.` : trendText(itemLast.score, itemPrev.score)}</small>
-            </button>
-          `;
-        }).join("")}
-      </div>
-    </section>
-    <section class="progress-mosaic rowing-metrics">
-      <div class="metric-tile strength"><span>Дистанция</span><strong>${last ? formatDistanceKm(last.distanceKm) : "—"}</strong><p>за последнюю сессию</p></div>
-      <div class="metric-tile volume"><span>Время</span><strong>${last ? formatDuration(last.durationSec) : "—"}</strong><p>мин:сек работы</p></div>
-      <div class="metric-tile reserve"><span>Темп /500 м</span><strong>${last ? formatDuration(last.pace500Sec) : "—"}</strong><p>ниже = быстрее</p></div>
-      <div class="metric-tile stability"><span>3000 м</span><strong>${last ? formatDuration(last.projected3000Sec) : "—"}</strong><p>по текущему среднему темпу</p></div>
-    </section>
-    ${last ? `<section class="panel progress-note"><h2>Вывод</h2><p>${rowingInsight(last, previous, sessions)}</p><p class="muted">Производительность — условный индекс сессии: растёт, когда дистанция больше и/или средний темп быстрее. Используется только для сравнения своих тренировок между собой.</p></section>` : ""}
-    <section class="chart-panel primary-chart">
-      <div class="section-head"><h2>${chartConfig.title}</h2><span class="legend-dot">${chartConfig.subtitle}</span></div>
-      ${renderRowingChartTabs(cardioProgressTab)}
-      ${chartSessions.length ? `<canvas class="chart" id="${chartId}" height="250"></canvas><p class="muted">${cardioProgressTab === "pace" ? "Средний темп на 500 м. В гребле меньшее время означает более высокую скорость." : cardioProgressTab === "projected3000" ? "Если бы ты держал этот же темп 3000 м, получилось бы примерно такое время." : cardioProgressTab === "performance" ? "Условный индекс: больше = лучше. Учитывает дистанцию и среднюю скорость." : "Дистанция не окрашивается как хорошо или плохо: цели сессий могут отличаться."}</p>` : `<p class="muted">Нет данных.</p>`}
-    </section>
-    ${chartSessions.length <= 2 ? `<section class="panel trend-warning"><p>${rowingTrendWarning(chartSessions)}</p></section>` : ""}
-    <section class="panel">
-      <h2>Последние тренировки</h2>
-      ${sessions.length ? `<div class="session-list">${sessions.slice(-6).reverse().map(renderRowingSessionSummary).join("")}</div>` : `<p class="muted">Нет данных.</p>`}
-    </section>
-  `;
+  if (sessions.some((session) => session.bestSessionE1RM > 0)) {
+    return { title: tr("Расчётный максимум", "Arvestuslik maksimum"), value: (session) => session.bestSessionE1RM || null, format: formatWeight, unit: tr("кг", "kg"), milestone: true };
+  }
+  return { title: tr("Лучший подход", "Parim seeria"), value: (session) => session.maxReps || null, format: formatWeight, unit: tr("повт.", "kordust") };
+}
+
+function headline(exercise, sessions = progressForExercise(exercise.id)) {
+  const metric = headlineMetric(exercise, sessions);
+  const points = sessions.map((session) => ({ date: session.date, value: metric.value(session) })).filter((point) => point.value > 0);
+  const first = points[0];
+  const last = points.at(-1);
+  const change = points.length > 1 ? last.value - first.value : null;
+  const previousChange = points.length > 1 ? last.value - points.at(-2).value : null;
+  const tone = (delta) => delta == null || Math.abs(delta) < 0.05 ? "" : (metric.invert ? delta < 0 : delta > 0) ? "good" : "down";
+  const signed = (delta) => `${delta > 0 ? "+" : "−"}${metric.format(Math.abs(delta))}${metric.unit ? ` ${metric.unit}` : ""}`;
+  return {
+    metric, points, first, last, change, previousChange,
+    changeTone: tone(change),
+    previousTone: tone(previousChange),
+    changeText: change == null ? "" : Math.abs(change) < 0.05 ? tr("без изменений", "muutuseta") : signed(change),
+    previousText: previousChange == null ? "" : Math.abs(previousChange) < 0.05 ? "=" : signed(previousChange),
+    text: last ? `${metric.format(last.value)}${metric.unit ? ` ${metric.unit}` : ""}` : "—"
+  };
 }
 
 function renderProgress(selectedId) {
   const tracked = trackedExercises();
-  const selected = tracked.find((item) => item.exercise.id === selectedId)?.exercise || tracked[0]?.exercise;
-  if (!selected) {
+  if (!tracked.length) {
     return `
-      <section class="progress-hero empty-progress">
-        <div>
-          <p class="eyebrow">Прогресс</p>
-          <h1>Здесь появится динамика после первых подходов</h1>
-        </div>
+      <section class="pg-empty">
+        <div class="pg-empty-mark" aria-hidden="true">★</div>
+        <h1>Здесь появится динамика после первых подходов</h1>
         <button class="primary" data-action="home">Записать упражнение</button>
       </section>
     `;
   }
-  const selectedIsCardio = isCardioExercise(selected);
-  if (!selectedIsCardio) return renderStrengthProgress(selected, tracked);
-  const selectedIsRowing = isRowingExercise(selected);
-  if (selectedIsRowing) return renderRowingProgress(selected, tracked);
-  const sessions = progressForExercise(selected.id);
+  const selected = tracked.find((item) => item.exercise.id === selectedId);
+  return selected ? renderProgressDetail(selected.exercise, selected.sessions) : renderProgressOverview(tracked);
+}
+
+function renderProgressOverview(tracked) {
+  const current = weeklyActivity(state.sets);
+  const { streak } = current;
+  // After a long break show the weeks before it, not an empty chart.
+  const paused = !current.weeks.some((week) => week.workouts);
+  const weeks = paused ? weeklyActivity(state.sets, Math.max(...state.sets.map((set) => set.createdAt))).weeks : current.weeks;
+  const lifted = state.sets.reduce((sum, set) => sum + (isCardioSet(set) || set.warmup ? 0 : set.weight * set.reps), 0);
+  const monthAgo = Date.now() - 30 * 86_400_000;
+  const recordIds = recordSetIds(state.sets);
+  const records = state.sets.filter((set) => recordIds.has(set.id)).sort((a, b) => b.createdAt - a.createdAt);
+  const monthDays = new Set(state.sets.filter((set) => set.createdAt >= monthAgo).map((set) => dayKey(set.createdAt))).size;
+  const peak = Math.max(3, ...weeks.map((week) => week.workouts));
+  const latestRecords = [];
+  records.forEach((set) => {
+    if (latestRecords.length < 3 && !latestRecords.some((item) => item.exerciseId === set.exerciseId)) latestRecords.push(set);
+  });
+  return `
+    <section class="pg-head"><h1>Прогресс</h1></section>
+    <section class="pg-stats">
+      ${monthDays
+        ? `<div><strong>${monthDays}</strong><span>${tr("тренировок за 30 дней", "treeningut 30 päevaga")}</span></div>`
+        : `<div><strong>${setsByDay().size}</strong><span>${tr("тренировок всего", "treeningut kokku")}</span></div>`}
+      ${streak > 1 || !lifted
+        ? `<div><strong>${streak}</strong><span>${tr("недель подряд", "nädalat järjest")}</span></div>`
+        : `<div><strong>${formatWeight(lifted / 1000)}</strong><span>${tr("тонн поднято всего", "tonni kokku tõstetud")}</span></div>`}
+      <div class="gold"><strong>${records.length}</strong><span>${tr("рекордов всего", "rekordit kokku")}</span></div>
+    </section>
+    <section class="pg-card">
+      <div class="pg-card-head"><h2>${tr("Регулярность", "Järjepidevus")}</h2><span>${paused ? tr("до перерыва", "enne pausi") : tr("тренировки по неделям", "treeningud nädalate kaupa")}</span></div>
+      <div class="pg-weeks">${weeks.map((week, index) => `<div class="${index === weeks.length - 1 ? "now" : ""}" title="${formatDate(week.start)}: ${week.workouts}"><b>${week.workouts || ""}</b><i class="${week.workouts ? "" : "none"}" style="height:${week.workouts ? Math.round((week.workouts / peak) * 100) : 4}%"></i><small>${index === weeks.length - 1 && !paused ? tr("сейчас", "nüüd") : index % 3 === 0 || (paused && index === weeks.length - 1) ? formatDate(week.start) : ""}</small></div>`).join("")}</div>
+    </section>
+    ${latestRecords.length ? `
+      <section class="pg-card pg-records">
+        <div class="pg-card-head"><h2>${tr("Последние рекорды", "Viimased rekordid")}</h2></div>
+        ${latestRecords.map((set) => {
+          const exercise = state.exercises.find((item) => item.id === set.exerciseId);
+          return `<button data-action="progress-exercise" data-id="${set.exerciseId}"><i aria-hidden="true">★</i><span><strong>${nameHtml(exercise)}</strong><small>${assessmentText(assessSet(set, setsForExercise(set.exerciseId)))}</small></span><b>${formatLoad(set.weight)} × ${set.reps}<small>${formatDate(set.createdAt)}</small></b></button>`;
+        }).join("")}
+      </section>` : ""}
+    <section class="pg-list">
+      <h2>Упражнения</h2>
+      ${tracked.map(({ exercise, sessions }) => {
+        const info = headline(exercise, sessions);
+        return `
+          <button class="pg-row" data-action="progress-exercise" data-id="${exercise.id}">
+            <span class="pg-row-name"><strong>${nameHtml(exercise)}</strong><small>${tr(`${sessions.length} трен.`, `${sessions.length} treeningut`)} · ${relativeDay(setsForExercise(exercise.id).at(-1).createdAt)}</small></span>
+            ${renderSparkline(info.points.map((point) => point.value), info.metric.invert)}
+            <span class="pg-row-value"><strong>${info.text}</strong><small class="${info.changeTone}">${info.changeText || tr("старт", "algus")}</small></span>
+          </button>
+        `;
+      }).join("")}
+    </section>
+  `;
+}
+
+function progressTabs(exercise, sessions) {
+  const line = (session, text) => `${formatDate(session.date)} · ${text}`;
+  const tab = (key, title, pick, format, unit, options = {}) => ({ key, title, pick, format, details: (session) => line(session, `${format(pick(session))}${unit ? ` ${unit}` : ""}`), ...options });
+  if (isCardioExercise(exercise)) {
+    const rowing = isRowingExercise(exercise);
+    const distance = sessions.some((session) => session.distanceM > 0);
+    return [
+      rowing && distance ? tab("pace", "Темп", (session) => session.pace500Sec, formatDuration, "/500 м", { invert: true, note: tr("Выше на графике — быстрее.", "Kõrgemal graafikul tähendab kiiremat tempot.") }) : null,
+      !rowing && distance ? tab("speed", "Скорость", (session) => session.speedKmh || null, formatWeight, "км/ч") : null,
+      distance ? tab("distance", "Дистанция", (session) => session.distanceKm || null, formatWeight, "км", { type: "bar" }) : null,
+      tab("time", "Время", (session) => session.durationSec, formatDuration, "", { type: "bar" }),
+      rowing && distance ? tab("projected", "3000 м", (session) => session.projected3000Sec, formatDuration, "", { invert: true, note: tr("Сколько заняли бы 3000 м в среднем темпе тренировки.", "Kui kaua võtaks 3000 m treeningu keskmise tempoga.") }) : null
+    ].filter(Boolean);
+  }
+  const weighted = sessions.some((session) => session.bestSessionE1RM > 0);
+  return [
+    weighted ? tab("strength", "Сила", (session) => session.bestSessionE1RM || null, formatWeight, "кг", { note: tr("Оценка максимума на одно повторение по лучшему подходу. ★ — рекорд.", "Ühe korduse maksimumi hinnang parima seeria põhjal. ★ tähistab rekordit.") }) : null,
+    weighted ? tab("weight", "Вес", (session) => session.maxWorkingWeight || null, formatLoad, "кг") : null,
+    tab("reps", "Повторы", (session) => session.maxReps || null, formatWeight, tr("повт.", "kordust"), { note: tr("Лучший подход тренировки.", "Treeningu parim seeria.") }),
+    weighted ? tab("tonnage", "Тоннаж", (session) => session.tonnage, formatWeight, "кг", { type: "bar", note: tr("Вес × повторения без разминки.", "Raskus × kordused ilma soojenduseta.") }) : null,
+    tab("rir", "Запас", (session) => session.avgReserve, formatWeight, "RIR", { note: tr("Ниже — ближе к отказу. Это не хорошо и не плохо.", "Madalam tähendab suutlikkuse piirile lähemal. See pole hea ega halb.") })
+  ].filter(Boolean);
+}
+
+function renderProgressDetail(exercise, sessions) {
+  const info = headline(exercise, sessions);
+  const cardio = isCardioExercise(exercise);
   const last = sessions.at(-1);
   const previous = sessions.at(-2);
-  const scoreChart = `chart-${chartRefs.length}`;
-  chartRefs.push({
-    id: scoreChart,
-    values: sessions.map((s) => s.score),
-    labels: sessions.map((s) => formatDate(s.date)),
-    type: "line",
-    pointValues: selectedIsCardio ? null : sessions.map((s) => s.avgReserve),
-    details: sessions.map((s) => selectedIsCardio
-      ? `${formatDate(s.date)} · ${formatWeight(s.score)} производительность · ${formatDuration(s.durationSec)}`
-      : `${formatDate(s.date)} · e1RM ${formatWeight(s.score)} кг · пик ${formatWeight(s.pureE1rm)} кг 1ПМ · ${s.workCount} рабочих`)
-  });
-  const volumeChart = `chart-${chartRefs.length}`;
-  chartRefs.push({
-    id: volumeChart,
-    values: sessions.map((s) => selectedIsCardio ? s.distanceKm : s.tonnage),
-    labels: sessions.map((s) => formatDate(s.date)),
-    type: "bar",
-    details: sessions.map((s) => selectedIsCardio
-      ? `${formatDate(s.date)} · ${formatDistanceKm(s.distanceKm)} · ${formatDuration(s.durationSec)}`
-      : `${formatDate(s.date)} · ${formatWeight(s.tonnage)} кг×повт · ${s.workCount} рабочих`)
-  });
-  const reserveChart = `chart-${chartRefs.length}`;
-  chartRefs.push({
-    id: reserveChart,
-    values: sessions.map((s) => selectedIsCardio ? selectedIsRowing ? rowingSplit500(s) : s.speedKmh : s.avgReserve),
-    labels: sessions.map((s) => formatDate(s.date)),
-    type: "line",
-    invert: selectedIsRowing,
-    details: sessions.map((s) => selectedIsCardio
-      ? selectedIsRowing
-        ? `${formatDate(s.date)} · Темп /500 м ${formatDuration(rowingSplit500(s))} · ${rowing3000Label(s)}`
-        : `${formatDate(s.date)} · ${formatWeight(s.speedKmh)} км/ч · темп ${formatPace(s.pace)}`
-      : `${formatDate(s.date)} · запас ${formatWeight(s.avgReserve)} · ${s.workCount} рабочих`)
-  });
-  const fatigueValues = sessions.map((s) => s.fatigue).filter((v) => v != null);
-  const fatigueChart = `chart-${chartRefs.length}`;
-  const fatigueSessions = sessions.filter((s) => s.fatigue != null);
-  chartRefs.push({
-    id: fatigueChart,
-    values: fatigueValues,
-    labels: fatigueSessions.map((s) => formatDate(s.date)),
-    type: "line",
-    invert: true,
-    details: fatigueSessions.map((s) => `${formatDate(s.date)} · падение ${formatWeight(s.fatigue)} · меньше лучше`)
-  });
+  const tabs = progressTabs(exercise, sessions);
+  const tab = tabs.find((item) => item.key === progressChartTab) || tabs[0];
+  const points = sessions.filter((session) => Number.isFinite(tab.pick(session)) && tab.pick(session) != null);
+  const bestValue = info.points.length ? Math[info.metric.invert ? "min" : "max"](...info.points.map((point) => point.value)) : null;
+  const milestone = info.metric.milestone ? nextMilestone(bestValue) : null;
+  const all = setsForExercise(exercise.id);
+  const recordIds = recordSetIds(all);
+  const recordIndexes = new Set(points.flatMap((session, index) => all.some((set) => recordIds.has(set.id) && dayKey(set.createdAt) === dayKey(session.date)) ? [index] : []));
+  const ring = 2 * Math.PI * 42;
   return `
-    <section class="progress-hero">
+    <header class="workout-header">
+      <button data-action="progress" class="workout-back" aria-label="${tr("Все упражнения", "Kõik harjutused")}">←</button>
+      <div><h1>${nameHtml(exercise)}</h1><span>${tr(`${sessions.length} трен.`, `${sessions.length} treeningut`)}</span></div>
+      <span></span>
+    </header>
+    <section class="pg-hero">
       <div>
-        <p class="eyebrow">Прогресс</p>
-        <h1>${selected.name}</h1>
-        <div class="progress-subline">
-          <span>${sessions.length} трен.</span>
-          <span>${setsForExercise(selected.id).length} ${selectedIsCardio ? "зап." : "подх."}</span>
-          <span>${label(equipment, selected.equipmentType)}</span>
-        </div>
+        <span>${info.metric.title}</span>
+        <strong>${info.text}</strong>
+        ${info.change != null ? `<p class="${info.changeTone}">${info.changeText} ${tr("с", "alates")} ${formatDate(info.first.date)}</p>` : `<p>${tr("Следующая тренировка покажет разницу", "Järgmine treening näitab muutust")}</p>`}
+        ${bestValue != null && Math.abs(bestValue - info.last.value) > 0.05 ? `<small>${tr("Лучшее", "Parim")}: ${info.metric.format(bestValue)} ${info.metric.unit}</small>` : ""}
       </div>
-      <div class="progress-score">
-        <span>Производительность</span>
-        <strong>${last ? formatWeight(last.score) : "—"}</strong>
-        <small>${last && previous ? trendText(last.score, previous.score) : "Нужна ещё одна точка"}</small>
-      </div>
+      ${milestone ? `
+        <div class="pg-ring">
+          <svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="42" /><circle class="value" cx="50" cy="50" r="42" stroke-dasharray="${(ring * milestone.progress).toFixed(1)} ${ring.toFixed(1)}" /></svg>
+          <p><strong>${milestone.target}</strong><small>${tr("кг цель", "kg siht")}</small></p>
+        </div>` : ""}
     </section>
-    <section class="progress-picker-shell">
-      <div class="section-head"><h2>Выбор упражнения</h2><span class="legend-dot">${tracked.length} с историей</span></div>
-      <div class="progress-picker">
-        ${tracked.map(({ exercise, sessions: itemSessions }) => {
-          const itemLast = itemSessions.at(-1);
-          const itemPrev = itemSessions.at(-2);
-          const delta = itemLast && itemPrev ? itemLast.score - itemPrev.score : null;
-          return `
-            <button class="${exercise.id === selected.id ? "active" : ""}" data-action="select-progress-card" data-id="${exercise.id}">
-              <span>${exercise.name}</span>
-              <strong>${itemLast ? formatWeight(itemLast.score) : "—"}</strong>
-              <small>${delta == null ? `${itemSessions.length} трен.` : trendText(itemLast.score, itemPrev.score)}</small>
-            </button>
-          `;
-        }).join("")}
-      </div>
+    ${milestone ? `<p class="pg-milestone">${tr(`До отметки ${milestone.target} кг осталось ${formatWeight(milestone.target - bestValue)} кг`, `Tähiseni ${milestone.target} kg on jäänud ${formatWeight(milestone.target - bestValue)} kg`)}</p>` : ""}
+    <section class="pg-card">
+      <div class="pg-tabs">${tabs.map((item) => `<button class="${item.key === tab.key ? "active" : ""}" data-action="progress-tab" data-tab="${item.key}" aria-pressed="${item.key === tab.key}">${item.title}</button>`).join("")}</div>
+      ${points.length > 1 ? trendChart({ values: points.map(tab.pick), labels: points.map((session) => formatDate(session.date)), details: points.map(tab.details), records: tab.key === "strength" ? recordIndexes : new Set(), type: tab.type, invert: tab.invert, format: tab.format }) : `<p class="muted pg-single">${points.length ? `<strong>${tab.details(points[0])}</strong>${tr("График появится после второй тренировки.", "Graafik ilmub pärast teist treeningut.")}` : "Нет данных."}</p>`}
+      ${tab.note ? `<p class="pg-note">${tab.note}</p>` : ""}
     </section>
-    <section class="progress-mosaic">
-      <div class="metric-tile strength"><span>${selectedIsCardio ? "Дистанция" : "Пик силы"}</span><strong>${last ? selectedIsCardio ? formatDistanceKm(last.distanceKm) : `${formatWeight(last.pureE1rm)} кг` : "—"}</strong><p>${selectedIsCardio ? "за последнюю сессию" : "лучший чистый 1ПМ"}</p></div>
-      <div class="metric-tile volume"><span>${selectedIsCardio ? "Время" : "Объём"}</span><strong>${last ? selectedIsCardio ? formatDuration(last.durationSec) : formatWeight(last.tonnage) : "—"}</strong><p>${selectedIsCardio ? "мин:сек работы" : "рабочие кг×повт"}</p></div>
-      <div class="metric-tile reserve"><span>${selectedIsCardio ? selectedIsRowing ? "Темп /500 м" : "Скорость" : "Запас"}</span><strong>${last ? selectedIsCardio ? selectedIsRowing ? formatDuration(rowingSplit500(last)) : `${formatWeight(last.speedKmh)} км/ч` : formatWeight(last.avgReserve) : "—"}</strong><p>${selectedIsCardio ? selectedIsRowing ? "ниже = быстрее" : "средняя" : "средний RIR 0-10"}</p></div>
-      <div class="metric-tile stability"><span>${selectedIsCardio ? selectedIsRowing ? "3000 м" : "Темп" : "Серия"}</span><strong>${last ? selectedIsCardio ? selectedIsRowing ? formatDuration(row3000Equivalent(last)) : formatPace(last.pace) : last.fatigue != null ? formatWeight(last.fatigue) : "—" : "—"}</strong><p>${selectedIsCardio ? selectedIsRowing ? "эквивалент по темпу" : "мин/км" : "падение меньше = лучше"}</p></div>
+    ${renderPersonalBests(exercise, sessions, all)}
+    ${!cardio && previous && last.bestSessionE1RM ? renderStrengthChanges(last, previous, sessions) : ""}
+    <section class="pg-card">
+      <div class="pg-card-head"><h2>Последние тренировки</h2></div>
+      ${sessions.slice(-8).reverse().map((session) => renderSessionRow(session, exercise, all)).join("")}
     </section>
-    ${last ? `<section class="panel progress-note">${renderProgressNote(last, previous, selected)}</section>` : ""}
-    <section class="chart-grid">
-      <div class="chart-panel primary-chart"><div class="section-head"><h2>Производительность</h2><span class="legend-dot">дистанция + скорость</span></div>${sessions.length ? `<canvas class="chart" id="${scoreChart}" height="250"></canvas><p class="muted">Условный индекс сессии: растёт, когда дистанция больше и/или средний темп быстрее. Используется только для сравнения своих тренировок между собой.</p>` : `<p class="muted">Нет данных.</p>`}</div>
-      <div class="chart-panel"><div class="section-head"><h2>${selectedIsCardio ? "Дистанция" : "Объём"}</h2><span class="legend-dot">${selectedIsCardio ? "км" : "рабочие подходы"}</span></div>${sessions.length ? `<canvas class="chart" id="${volumeChart}" height="210"></canvas><p class="muted">${selectedIsCardio ? "Сколько километров набрано за сессию." : "Сколько работы сделано за день."}</p>` : `<p class="muted">Нет данных.</p>`}</div>
-      <div class="chart-panel"><div class="section-head"><h2>${selectedIsCardio ? selectedIsRowing ? "Темп /500 м" : "Скорость" : "Запас"}</h2><span class="legend-dot">${selectedIsCardio ? selectedIsRowing ? "ниже = быстрее" : "км/ч" : "0 отказ · 10 легко"}</span></div>${sessions.length ? `<canvas class="chart" id="${reserveChart}" height="210"></canvas><p class="muted">${selectedIsCardio ? selectedIsRowing ? "Средний темп на 500 м. В гребле меньшее время означает более высокую скорость." : "Средняя скорость по времени и дистанции." : "Та же работа с большим запасом = прогресс."}</p>` : `<p class="muted">Нет данных.</p>`}</div>
-      ${selectedIsCardio ? "" : `<div class="chart-panel"><div class="section-head"><h2>Устойчивость</h2><span class="legend-dot">ниже лучше</span></div>${fatigueValues.length ? `<canvas class="chart" id="${fatigueChart}" height="210"></canvas><p class="muted">Насколько проседает серия от первого рабочего подхода к последнему.</p>` : `<p class="muted">Нужны хотя бы два рабочих подхода в тренировке.</p>`}</div>`}
-    </section>
-    <section class="panel">
-      <h2>Последние тренировки</h2>
-      ${sessions.length ? `<div class="session-list">${sessions.slice(-6).reverse().map(renderSessionSummary).join("")}</div>` : `<p class="muted">Нет данных.</p>`}
-    </section>
+    <button class="primary pg-start" data-open-exercise="${exercise.id}">${tr("Записать подход", "Lisa seeria")}</button>
   `;
 }
 
-function renderProgressNote(last, previous, exercise) {
-  if (last.type === "cardio") {
-    const rowEquivalent = isRowingExercise(exercise) ? row3000Equivalent(last) : null;
-    const split500 = isRowingExercise(exercise) ? rowingSplit500(last) : null;
-    if (!previous) {
-      return `
-        <h2>Вывод</h2>
-        <p class="muted">${rowEquivalent ? `Первая точка по гребле: Темп /500 м ${formatDuration(split500)}, ${rowing3000Label(last)}. ${rowNormsText()}` : "Есть первая кардио-точка. Следующая тренировка даст сравнение скорости, дистанции и времени."}</p>
-      `;
-    }
-    const speedDelta = last.speedKmh - previous.speedKmh;
-    const distanceDelta = last.distanceKm - previous.distanceKm;
-    const durationDelta = last.durationSec - previous.durationSec;
-    return `
-      <h2>Вывод</h2>
-      <p>${speedDelta >= 0 ? "средняя скорость выше" : "средняя скорость ниже"}, ${distanceDelta >= 0 ? "дистанция выше" : "дистанция ниже"}, ${durationDelta >= 0 ? "времени больше" : "времени меньше"}.</p>
-      ${rowEquivalent ? `<p class="muted">Гребля: Темп /500 м ${formatDuration(split500)}, ${rowing3000Label(last)}. ${rowNormsText()}</p>` : ""}
-      <div class="mini-metrics">
-        <span>${trendText(last.speedKmh, previous.speedKmh, " км/ч")}</span>
-        <span>${trendText(last.distanceKm, previous.distanceKm, " км")}</span>
-        <span>${trendText(last.durationSec, previous.durationSec, " сек")}</span>
-      </div>
-    `;
-  }
-  if (!previous) {
-    return `<h2>Вывод</h2><p class="muted">Есть первая точка. Следующая тренировка даст сравнение.</p>`;
-  }
-  const scoreDelta = last.score - previous.score;
-  const volumeDelta = last.tonnage - previous.tonnage;
-  const reserveDelta = last.avgReserve - previous.avgReserve;
-  const parts = [
-    scoreDelta >= 0 ? "производительность выросла" : "производительность снизилась",
-    volumeDelta >= 0 ? "объём выше" : "объём ниже",
-    reserveDelta >= 0 ? "запаса больше" : "запаса меньше"
-  ];
-  return `
-    <h2>Вывод</h2>
-    <p>${parts.join(", ")}.</p>
-    <div class="mini-metrics">
-      <span>${trendText(last.score, previous.score)}</span>
-      <span>${trendText(last.tonnage, previous.tonnage, " объём")}</span>
-      <span>${trendText(last.avgReserve, previous.avgReserve, " запас")}</span>
-    </div>
-  `;
-}
-
-function renderSessionSummary(session) {
-  const pr = session.score === Math.max(...progressForExercise(session.top.exerciseId).map((item) => item.score));
-  if (session.type === "cardio") {
-    const exercise = state.exercises.find((item) => item.id === session.top.exerciseId);
+function renderPersonalBests(exercise, sessions, sets) {
+  const top = (items, pick, lowest = false) => items.reduce((best, item) => {
+    const value = pick(item);
+    if (value == null || !(value > 0)) return best;
+    return !best || (lowest ? value < best.value : value > best.value) ? { item, value } : best;
+  }, null);
+  const cells = [];
+  if (isCardioExercise(exercise)) {
     const rowing = isRowingExercise(exercise);
-    return `
-      <article class="session-summary">
-        <div>
-          <strong>${formatDate(session.date)}${pr ? " · лучший" : ""}</strong>
-          <span>${session.count} зап. · ${formatDuration(session.durationSec)}</span>
-        </div>
-        <div>
-          <strong>${formatDistanceKm(session.distanceKm)} · ${rowing ? `Темп /500 м ${formatDuration(rowingSplit500(session))}` : `${formatWeight(session.speedKmh)} км/ч`}</strong>
-          <span>${rowing ? rowing3000Label(session) : `${formatWeight(session.score)} производительность · темп ${formatPace(session.pace)}`}</span>
-        </div>
-      </article>
-    `;
+    const pace = rowing ? top(sessions, (session) => session.pace500Sec, true) : top(sessions, (session) => session.speedKmh);
+    const distance = top(sessions, (session) => session.distanceKm);
+    const time = top(sessions, (session) => session.durationSec);
+    if (pace) cells.push([rowing ? tr("Лучший темп", "Parim tempo") : tr("Лучшая скорость", "Parim kiirus"), rowing ? `${formatDuration(pace.value)} /500 м` : `${formatWeight(pace.value)} км/ч`, pace.item.date]);
+    if (distance) cells.push([tr("Самая длинная", "Pikim distants"), formatDistanceKm(distance.value), distance.item.date]);
+    if (time) cells.push([tr("Дольше всего", "Pikim aeg"), formatDuration(time.value), time.item.date]);
+  } else {
+    const work = sets.filter((set) => !isCardioSet(set) && !set.warmup);
+    const weight = top(work, (set) => set.weight * 1000 + set.reps);
+    const strength = top(work.filter(validE1rmSet), estimatedE1rm);
+    const reps = top(work, (set) => set.reps);
+    const tonnage = top(sessions, (session) => session.tonnage);
+    if (weight && weight.item.weight > 0) cells.push([tr("Самый большой вес", "Suurim raskus"), `${formatLoad(weight.item.weight)} кг × ${weight.item.reps}`, weight.item.createdAt]);
+    if (strength) cells.push([tr("Самый сильный подход", "Tugevaim seeria"), `${formatLoad(strength.item.weight)} кг × ${strength.item.reps}`, strength.item.createdAt]);
+    if (reps) cells.push([tr("Больше всего повторов", "Kõige rohkem kordusi"), `${reps.value} × ${formatLoad(reps.item.weight)} кг`, reps.item.createdAt]);
+    if (tonnage) cells.push([tr("Лучший объём", "Suurim maht"), `${formatWeight(tonnage.value)} кг`, tonnage.item.date]);
   }
   return `
-    <article class="session-summary">
-      <div>
-        <strong>${formatDate(session.date)}${pr ? " · лучший" : ""}</strong>
-        <span>${session.count} подх. · запас ${formatWeight(session.avgReserve)}</span>
-      </div>
-      <div>
-        <strong>${formatWeight(session.top.weight)} кг × ${session.top.reps}</strong>
-        <span>e1RM ${formatWeight(session.score)} · ${formatWeight(session.tonnage)} объём</span>
-      </div>
+    <section class="pg-bests">
+      <h2>${tr("Личные рекорды", "Isiklikud rekordid")}</h2>
+      <div>${cells.map(([title, value, date]) => `<div><span>${title}</span><strong>${value}</strong><small>${formatDate(date)}</small></div>`).join("")}</div>
+    </section>
+  `;
+}
+
+function renderSessionRow(session, exercise, all) {
+  if (session.type === "cardio") {
+    const rowing = isRowingExercise(exercise);
+    return `<article class="pg-session"><div><strong>${formatDate(session.date)}</strong></div><p>${formatDuration(session.durationSec)}${session.distanceM ? ` · ${formatDistanceKm(session.distanceKm)} · ${rowing ? `${formatDuration(session.pace500Sec)} /500 м` : `${formatWeight(session.speedKmh)} км/ч`}` : ""}</p></article>`;
+  }
+  return `
+    <article class="pg-session">
+      <div><strong>${formatDate(session.date)}</strong>${renderVerdict(assessSession(session.workingSets, all))}</div>
+      <p>${session.workingSets.map((set) => `<span class="${assessSet(set, all)?.kind === "record" ? "record" : ""}">${formatLoad(set.weight)} × ${set.reps}</span>`).join("")}</p>
     </article>
   `;
 }
 
 function renderHistory() {
   const byDate = setsByDay();
-  const recentDays = [...byDate.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 6);
+  const recordIds = recordSetIds(state.sets);
+  const recentDays = [...byDate.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 10);
   const visibleDays = [...byDate.entries()]
     .filter(([key]) => key.startsWith(monthKey(historyCursor)))
     .sort((a, b) => b[0].localeCompare(a[0]));
@@ -2859,10 +1788,10 @@ function renderHistory() {
         </div>
         <div class="panel">${renderCalendar(byDate)}</div>
       </section>
-      ${visibleDays.length ? visibleDays.map(([key, items]) => renderHistoryDay(key, items)).join("") : `<section class="panel"><p class="muted">В этом месяце тренировок нет.</p></section>`}
+      ${visibleDays.length ? visibleDays.map(([key, items]) => renderHistoryDay(key, items, recordIds)).join("") : `<section class="panel"><p class="muted">В этом месяце тренировок нет.</p></section>`}
     ` : `
-      <section class="history-recent-head"><div><p class="eyebrow">Быстрый доступ</p><h2>Последние тренировки</h2></div><span>${recentDays.length}</span></section>
-      ${recentDays.length ? recentDays.map(([key, items]) => renderHistoryDay(key, items)).join("") : `<section class="panel"><p class="muted">История пока пустая.</p></section>`}
+      <section class="history-recent-head"><h2>Последние тренировки</h2></section>
+      ${recentDays.length ? recentDays.map(([key, items]) => renderHistoryDay(key, items, recordIds)).join("") : `<section class="panel"><p class="muted">История пока пустая.</p></section>`}
     `}
   `;
 }
@@ -2896,16 +1825,16 @@ function renderCalendar(byDate) {
   `;
 }
 
-function renderHistoryDay(key, items) {
+function renderHistoryDay(key, items, recordIds) {
   const expanded = activeHistoryDay === key;
   const title = new Intl.DateTimeFormat(currentLanguage === "et" ? "et-EE" : "ru-RU", { day: "numeric", month: "long", weekday: "long" }).format(new Date(items[0].createdAt));
   const summary = daySummary(items);
-  const groups = groupSetsByWorkout(items);
+  const dayRecords = items.filter((set) => recordIds.has(set.id)).length;
   return `
     <section class="panel history-day">
       <button class="day-toggle" data-action="history-day" data-day="${key}">
-        <span><strong>${title}</strong><small>${summary.exerciseCount} упр. · ${summary.workCount} рабочих · ${formatWeight(summary.tonnage)} кг×повт${summary.cardioCount ? ` · ${formatDistanceKm(summary.distanceKm)}` : ""}</small></span>
-        <span>${expanded ? "Свернуть" : "Открыть"}</span>
+        <span><strong>${title}</strong><small>${summary.exerciseCount} упр. · ${formatWeight(summary.tonnage)} кг${summary.cardioCount ? ` · ${formatDistanceKm(summary.distanceKm)}` : ""}</small></span>
+        <span class="day-side">${dayRecords ? `<b class="verdict record">★ ${dayRecords}</b>` : ""}<i aria-hidden="true" class="${expanded ? "open" : ""}">›</i></span>
       </button>
       ${expanded ? exerciseGroupsForDay(items).map(({ exerciseId, exercise, sets, metrics }) => {
         const exerciseKey = `${key}:${exerciseId}`;
@@ -2914,14 +1843,14 @@ function renderHistoryDay(key, items) {
         return `
           <article class="history-exercise">
             <button class="exercise-toggle" data-action="history-exercise" data-key="${exerciseKey}">
-              <span>${exercise?.name || "Удалённое упражнение"}</span>
-              <small>${cardio ? `${metrics.count} зап. · ${formatDuration(metrics.durationSec)} · ${formatDistanceKm(metrics.distanceKm)}` : `${metrics.workCount} раб. · ${formatWeight(metrics.tonnage)} объём · ${metrics.top ? `${formatWeight(metrics.top.weight)} × ${metrics.top.reps}` : "нет рабочих"}`}</small>
+              <span>${nameHtml(exercise)}${cardio ? "" : renderVerdict(assessSession(sets, setsForExercise(exerciseId)))}</span>
+              <small>${cardio ? `${formatDuration(metrics.durationSec)}${metrics.distanceM ? ` · ${formatDistanceKm(metrics.distanceKm)}` : ""}` : metrics.workingSets.length ? metrics.workingSets.map((set) => `${formatLoad(set.weight)}×${set.reps}`).join("  ") : tr("только разминка", "ainult soojendus")}</small>
             </button>
             ${exerciseExpanded ? `<div class="sets-list">${sets.map(renderSetRow).join("")}</div>` : ""}
           </article>
         `;
       }).join("") : ""}
-      ${expanded ? `<label class="day-note">Заметка к дню<textarea rows="2" data-day-note="${key}" placeholder="Как прошла тренировка?">${state.dayNotes[key] || ""}</textarea></label>` : ""}
+      ${expanded ? `<label class="day-note">Заметка к дню<textarea rows="2" data-day-note="${key}" placeholder="Как прошла тренировка?">${esc(state.dayNotes[key])}</textarea></label>` : ""}
     </section>
   `;
 }
@@ -2931,29 +1860,33 @@ function renderSettings() {
   const storageKb = Math.round(new Blob([JSON.stringify(state)]).size / 1024);
   return `
     <section class="progress-top settings-top">
-      <div><p class="eyebrow">Приложение</p><h1>Настройки</h1></div>
+      <h1>Настройки</h1>
       <button data-action="check-update">Проверить обновления</button>
     </section>
     <section class="panel preference-list">
       <div class="preference-row"><div><strong>Язык</strong><span>Текущий язык приложения</span></div><button data-action="language">${currentLanguage.toUpperCase()}</button></div>
       <div class="preference-row"><div><strong>Таймер отдыха</strong><span>Запускается после каждого силового подхода</span></div><label class="switch"><input type="checkbox" data-setting="rest-timer" ${state.settings.restTimerEnabled ? "checked" : ""} /><span></span></label></div>
-      ${state.settings.restTimerEnabled ? `<label class="timer-duration">Длительность отдыха<select data-setting="rest-seconds">${[60, 90, 120, 180].map((seconds) => `<option value="${seconds}" ${Number(state.settings.restTimerSeconds) === seconds ? "selected" : ""}>${seconds} сек</option>`).join("")}</select></label>` : ""}
+      <div class="preference-row"><div><strong>${tr("Не гасить экран", "Hoia ekraan sees")}</strong><span>${tr("Пока открыто упражнение", "Kui harjutus on avatud")}</span></div><label class="switch"><input type="checkbox" data-setting="keep-awake" ${state.settings.keepAwake === false ? "" : "checked"} /><span></span></label></div>
+      ${state.settings.restTimerEnabled ? `<label class="timer-duration">Длительность отдыха<select data-setting="rest-seconds">${[...new Set([60, 90, 120, 150, 180, 240, Number(state.settings.restTimerSeconds)])].sort((a, b) => a - b).map((seconds) => `<option value="${seconds}" ${Number(state.settings.restTimerSeconds) === seconds ? "selected" : ""}>${seconds} сек</option>`).join("")}</select></label>` : ""}
     </section>
     <section class="panel">
       <h2>Резервная копия</h2>
       <p class="muted">Экспорт сохраняет упражнения, подходы, картинки и настройки в один JSON-файл.</p>
+      <p class="muted">${tr("Последняя копия", "Viimane varukoopia")}: ${state.settings.lastExportAt ? relativeDay(state.settings.lastExportAt) : tr("ещё не делали", "pole veel tehtud")}</p>
       <div class="actions settings-actions">
         <button class="primary" data-action="export">Скачать JSON</button>
         <label class="file-action">
           <span>Импорт JSON</span>
           <input type="file" accept="application/json,.json" data-action="import-file" />
         </label>
+        ${localStorage.getItem(RECOVERY_KEY) ? `<button data-action="export-recovery">${tr("Скачать повреждённые данные", "Laadi alla vigased andmed")}</button>` : ""}
       </div>
     </section>
     <section class="panel technical-section">
       <button class="technical-toggle" data-action="toggle-technical"><span><strong>О приложении</strong><small>Хранилище, PWA и технические данные</small></span><b>${settingsTechnicalOpen ? "−" : "+"}</b></button>
       ${settingsTechnicalOpen ? `
         <section class="insight-grid compact-insights">
+          <div class="insight"><span>${tr("Версия приложения", "Rakenduse versioon")}</span><strong>${__APP_VERSION__}</strong><p>GitHub Pages</p></div>
           <div class="insight"><span>Версия данных</span><strong>${state.schemaVersion || DATA_VERSION}</strong><p>Миграции применяются автоматически</p></div>
           <div class="insight"><span>Дней</span><strong>${days}</strong><p>Дни с записанными подходами</p></div>
           <div class="insight"><span>Подходов</span><strong>${state.sets.length}</strong><p>Все записи хранятся локально</p></div>
@@ -2961,7 +1894,7 @@ function renderSettings() {
         </section>
         <div class="settings-list">
           <div><strong>Установка</strong><span>Кнопка установки появляется, когда браузер разрешает установку.</span></div>
-          <div><strong>Обновления</strong><span>Приложение проверяет новый service worker при запуске и раз в минуту.</span></div>
+          <div><strong>Обновления</strong><span>${tr("Проверяются при каждом открытии. Устанавливаются только по вашей кнопке.", "Kontrollitakse igal avamisel. Paigaldatakse ainult sinu loal.")}</span></div>
           <div><strong>Оффлайн</strong><span>Последняя загруженная версия открывается без сети, данные остаются на устройстве.</span></div>
         </div>
       ` : ""}
@@ -2969,941 +1902,737 @@ function renderSettings() {
   `;
 }
 
-function bindEvents(root) {
-  root.addEventListener("click", (event) => {
-    if (route.name === "exercise" && keypadOpen && !event.target.closest("[data-form='set'][data-kind='strength']")) {
-      keypadOpen = false;
-      render();
-    }
-    const comparison = event.target.closest("[data-action='apply-set-comparison']");
-    if (comparison) {
-      haptic(10);
-      applyStrengthPreset(root, comparison);
-    }
-  });
-  root.querySelectorAll("[data-action='home']").forEach((button) => button.addEventListener("click", () => setRoute({ name: "home" })));
-  root.querySelectorAll("[data-action='app-back']").forEach((button) => button.addEventListener("click", () => window.history.back()));
-  root.querySelectorAll("[data-action='progress']").forEach((button) => button.addEventListener("click", () => setRoute({ name: "progress" })));
-  root.querySelectorAll("[data-action='history']").forEach((button) => button.addEventListener("click", () => setRoute({ name: "history" })));
-  root.querySelectorAll("[data-action='settings']").forEach((button) => button.addEventListener("click", () => setRoute({ name: "settings" })));
-  root.querySelectorAll("[data-action='language']").forEach((button) => button.addEventListener("click", () => {
-      currentLanguage = currentLanguage === "et" ? "ru" : "et";
-      saveState();
-      document.querySelector(".update-prompt")?.remove();
-      render();
-      if (waitingServiceWorker) showUpdatePrompt(waitingServiceWorker);
-    }));
-  bindHomeCatalogEvents(root);
-  root.querySelectorAll("[data-action='toggle-form']").forEach((button) => button.addEventListener("click", () => {
-    exerciseFormOpen = !exerciseFormOpen;
+// One set of listeners for the whole app: views are re-rendered as HTML, so
+// handlers are looked up by data attributes instead of being bound every time.
+const actions = {
+  home: () => setRoute({ name: "home" }),
+  progress: () => setRoute({ name: "progress" }),
+  history: () => setRoute({ name: "history" }),
+  settings: () => setRoute({ name: "settings" }),
+  "app-back": () => window.history.back(),
+  "progress-exercise": (button) => setRoute({ name: "progress", id: button.dataset.id }),
+  "home-filter": (button) => {
+    homeFilter = button.dataset.filter;
     render();
-  }));
-  root.querySelectorAll("[data-action='history-day']").forEach((button) => button.addEventListener("click", () => {
-    const key = button.dataset.day;
-    activeHistoryDay = activeHistoryDay === key ? null : key;
-    const [year, month] = key.split("-").map(Number);
-    historyCursor = new Date(year, month - 1, 1);
-    if (route.name !== "history") setRoute({ name: "history" });
-    else render();
-  }));
-  root.querySelectorAll("[data-action='history-exercise']").forEach((button) => button.addEventListener("click", () => {
-    const key = button.dataset.key;
-    expandedHistoryExercises.has(key) ? expandedHistoryExercises.delete(key) : expandedHistoryExercises.add(key);
-    render();
-  }));
-  root.querySelectorAll("[data-action='history-month']").forEach((button) => button.addEventListener("click", () => {
-    historyCursor = shiftMonth(historyCursor, Number(button.dataset.delta));
-    render();
-  }));
-  root.querySelector("[data-action='toggle-calendar']")?.addEventListener("click", () => {
-    historyCalendarOpen = !historyCalendarOpen;
-    render();
-  });
-  root.querySelectorAll("[data-day-note]").forEach((input) => input.addEventListener("input", () => {
-    state.dayNotes[input.dataset.dayNote] = input.value;
-    saveState();
-  }));
-  root.querySelector("#search")?.addEventListener("input", (event) => {
-    exerciseSearchQuery = event.target.value;
-    const previousGroups = root.querySelector(".exercise-groups");
-    if (!previousGroups) return;
-    previousGroups.outerHTML = renderHomeExerciseGroups();
-    const nextGroups = root.querySelector(".exercise-groups");
-    localizeUi(nextGroups);
-    bindHomeCatalogEvents(nextGroups);
-    const continueToday = root.querySelector(".continue-today");
-    if (continueToday) continueToday.hidden = Boolean(exerciseSearchQuery.trim());
-  });
-  root.querySelector("[data-form='exercise']")?.addEventListener("submit", saveExercise);
-  root.querySelector("[data-form='exercise'] [name='equipmentType']")?.addEventListener("change", (event) => {
-    const form = event.currentTarget.closest("form");
-    const dumbbellCount = Number(form?.elements.dumbbellCount?.value) || 2;
-    const increment = form?.elements.weightIncrement;
-    if (increment) increment.value = String(defaultWeightIncrement(event.currentTarget.value, dumbbellCount));
-    form?.querySelector(".dumbbell-count-field")?.classList.toggle("is-hidden", event.currentTarget.value !== "dumbbell");
-    const usesBar = ["barbell", "smith"].includes(event.currentTarget.value);
-    form?.querySelector(".bar-weight-field")?.classList.toggle("is-hidden", !usesBar);
-    if (usesBar && form?.elements.barWeight && form.elements.barWeight.value === "") form.elements.barWeight.value = "20";
-    updateExerciseWeightSemantics(form);
-  });
-  root.querySelector("[data-form='exercise'] [name='dumbbellCount']")?.addEventListener("change", (event) => {
-    const form = event.currentTarget.closest("form");
-    if (form?.elements.equipmentType?.value === "dumbbell" && form.elements.weightIncrement) {
-      form.elements.weightIncrement.value = String(defaultWeightIncrement("dumbbell", Number(event.currentTarget.value)));
-    }
-    updateExerciseWeightSemantics(form);
-  });
-  root.querySelectorAll("[data-image-input]").forEach((input) => input.addEventListener("change", () => {
-    const text = input.closest(".file-picker")?.querySelector(".file-picker-text");
-    if (text) text.textContent = input.files?.[0]?.name || localizeText("Выбрать файл");
-  }));
-  root.querySelector("[data-form='set']")?.addEventListener("submit", saveSet);
-  root.querySelector("[data-action='toggle-exercise-menu']")?.addEventListener("click", () => {
-    const form = root.querySelector("[data-form='set'][data-kind='strength']");
-    if (form && !editingSetId) rememberStrengthForm(form);
-    exerciseMenuOpen = !exerciseMenuOpen;
-    render();
-  });
-  root.querySelector("[data-action='toggle-strength-options']")?.addEventListener("click", () => {
-    const form = root.querySelector("[data-form='set'][data-kind='strength']");
-    if (form && !editingSetId) rememberStrengthForm(form);
-    strengthOptionsOpen = !strengthOptionsOpen;
-    render();
-  });
-  root.querySelector("[data-action='open-coach']")?.addEventListener("click", () => openCoachSheet(root));
-  root.querySelectorAll("[data-action='close-coach']").forEach((button) => button.addEventListener("click", closeCoachSheet));
-  root.querySelector("[data-action='apply-coach']")?.addEventListener("click", applyCoachRecommendation);
-  root.querySelector("[data-action='toggle-rir-help']")?.addEventListener("click", () => {
-    const form = root.querySelector("[data-form='set'][data-kind='strength']");
-    if (form && !editingSetId) rememberStrengthForm(form);
-    rirHelpOpen = !rirHelpOpen;
-    render();
-  });
-  root.querySelector("[data-action='toggle-note']")?.addEventListener("click", () => {
-    const form = root.querySelector("[data-form='set']");
-    if (form && !editingSetId) rememberCurrentExerciseDraft();
-    noteOpen = !noteOpen;
-    render();
-  });
-  root.querySelectorAll("[data-action='set-type']").forEach((button) => button.addEventListener("click", () => {
-    const form = root.querySelector("[data-form='set'][data-kind='strength']");
-    if (!form) return;
-    const warmup = button.dataset.warmup === "true";
-    if (!editingSetId) {
-      draftNote = form.elements.note?.value || "";
-      draftSet = suggestedDraftSet(form.dataset.id, { warmup });
-      strengthDraftDirty = false;
-    }
-    pendingSuggestionType = null;
-    render();
-  }));
-  root.querySelectorAll("[name='note']").forEach((input) => input.addEventListener("input", () => {
-    if (!editingSetId) draftNote = input.value;
-  }));
-  root.querySelector("[name='reserve']")?.addEventListener("change", (event) => {
-    if (!editingSetId) draftSet.reserve = Number(event.target.value);
-    strengthDraftDirty = true;
-    pendingSuggestionType = null;
-    syncReserveUi(root, Number(event.target.value));
-    updateStrengthComparison(root);
-  });
-  root.querySelectorAll("[data-rir-value]").forEach((button) => button.addEventListener("click", () => {
-    const form = button.closest("[data-form='set'][data-kind='strength']");
-    if (!form) return;
-    const value = Number(button.dataset.rirValue);
-    form.elements.reserve.value = value;
-    if (!editingSetId) draftSet.reserve = value;
-    strengthDraftDirty = true;
-    pendingSuggestionType = null;
-    syncReserveUi(root, value);
-    refreshStrengthValidity(form);
-    haptic(8);
-  }));
-  root.querySelector("[name='warmup']")?.addEventListener("change", (event) => {
-    const warmup = event.target.checked;
-    if (!editingSetId) draftSet.warmup = warmup;
-    if (strengthDraftDirty && !editingSetId) {
-      pendingSuggestionType = warmup;
-      render();
-      return;
-    }
-    applySuggestedStrengthValues(root);
-    strengthDraftDirty = false;
-    pendingSuggestionType = null;
-    updateStrengthComparison(root);
-  });
-  root.querySelectorAll("[data-set-field]").forEach((input) => {
-    input.addEventListener("focus", () => {
-      activeSetField = input.dataset.setField;
-      keypadOpen = true;
-      root.querySelectorAll("[data-set-field]").forEach((item) => item.classList.toggle("active", item === input));
-      render();
-    });
-    input.addEventListener("click", () => {
-      activeSetField = input.dataset.setField;
-      keypadOpen = true;
-      root.querySelectorAll("[data-set-field]").forEach((item) => item.classList.toggle("active", item === input));
-    });
-    input.addEventListener("input", () => {
-      if (!editingSetId) draftSet[input.dataset.setField] = input.value;
-      strengthDraftDirty = true;
-      pendingSuggestionType = null;
-      if (input.dataset.setField === "weight") updateStrengthWeightHint(input.closest("form"));
-      refreshStrengthValidity(input.closest("form"));
-      updateStrengthComparison(root);
-    });
-  });
-  root.querySelectorAll("[data-step-field]").forEach((button) => button.addEventListener("click", () => {
-    const input = root.querySelector(`[name='${button.dataset.stepField}']`);
-    const current = Number(String(input.value || 0).replace(",", "."));
-    const next = Math.max(button.dataset.stepField === "weight" ? 1 : 1, current + Number(button.dataset.delta));
-    input.value = button.dataset.stepField === "weight" ? formatWeight(next).replace(",", ".") : String(Math.round(next));
-    if (!editingSetId) draftSet[button.dataset.stepField] = input.value;
-    strengthDraftDirty = true;
-    pendingSuggestionType = null;
-    if (button.dataset.stepField === "weight") updateStrengthWeightHint(input.closest("form"));
-    refreshStrengthValidity(input.closest("form"));
-    updateStrengthComparison(root);
-  }));
-  root.querySelectorAll("[data-key]").forEach((button) => button.addEventListener("click", () => {
-    handleKeypad(button.dataset.key);
-    const form = root.querySelector("[data-form='set'][data-kind='strength']");
-    updateStrengthWeightHint(form);
-    refreshStrengthValidity(form);
-    updateStrengthComparison(root);
-  }));
-  root.querySelector("[data-action='close-keypad']")?.addEventListener("click", () => {
-    keypadOpen = false;
-    nativeKeyboard = false;
-    document.activeElement?.blur();
-    render();
-  });
-  root.querySelector("[data-action='toggle-keyboard']")?.addEventListener("click", () => {
-    nativeKeyboard = !nativeKeyboard;
-    keypadOpen = true;
-    render();
-    window.setTimeout(() => document.querySelector(`[data-set-field='${activeSetField}']`)?.focus(), 30);
-  });
-  root.querySelectorAll("[data-action='cardio-duration']").forEach((button) => button.addEventListener("click", () => {
-    const form = root.querySelector("[data-form='set'][data-kind='cardio']");
-    if (!form) return;
-    form.elements.minutes.value = button.dataset.minutes || "0";
-    form.elements.seconds.value = button.dataset.seconds || "0";
-    if (!editingSetId) {
-      draftCardio.minutes = form.elements.minutes.value;
-      draftCardio.seconds = form.elements.seconds.value;
-    }
-  }));
-  root.querySelectorAll("[data-action='cardio-distance']").forEach((button) => button.addEventListener("click", () => {
-    const form = root.querySelector("[data-form='set'][data-kind='cardio']");
-    if (!form) return;
-    form.elements.distanceM.value = button.dataset.distance;
-    if (!editingSetId) draftCardio.distanceM = button.dataset.distance;
-  }));
-  root.querySelectorAll("[data-action='cardio-setting']").forEach((button) => button.addEventListener("click", () => {
-    const form = root.querySelector("[data-form='set'][data-kind='cardio']");
-    if (!form) return;
-    form.elements.setting.value = button.dataset.setting;
-    if (!editingSetId) draftCardio.setting = button.dataset.setting;
-  }));
-  root.querySelectorAll("[name='minutes'], [name='seconds'], [name='distanceM'], [name='setting']").forEach((input) => input.addEventListener("input", () => {
-    const form = input.closest("[data-form='set'][data-kind='cardio']");
-    if (!form || editingSetId) return;
-    draftCardio[input.name] = input.value;
-  }));
-  root.querySelectorAll("[data-action='repeat-last'], [data-action='repeat-best'], [data-action='apply-set-chip']").forEach((button) => button.addEventListener("click", () => {
-    applyStrengthPreset(root, button);
-  }));
-  root.querySelectorAll("[data-action='use-set']").forEach((row) => row.addEventListener("click", () => {
-    const set = state.sets.find((item) => item.id === row.dataset.id);
-    const form = root.querySelector("[data-form='set'][data-kind='strength']");
-    if (!set || !form) return;
-    form.elements.weight.value = set.weight;
-    form.elements.reps.value = set.reps;
-    form.elements.reserve.value = reserveValue(set);
-    form.elements.warmup.checked = Boolean(set.warmup);
-    form.querySelectorAll("[data-action='set-type']").forEach((typeButton) => {
-      const active = typeButton.dataset.warmup === String(Boolean(set.warmup));
-      typeButton.classList.toggle("active", active);
-      typeButton.setAttribute("aria-pressed", String(active));
-    });
-    draftSet = { weight: String(set.weight), reps: String(set.reps), reserve: reserveValue(set), warmup: Boolean(set.warmup) };
-    strengthDraftDirty = false;
-    pendingSuggestionType = null;
-    syncReserveUi(root, draftSet.reserve);
-    updateStrengthComparison(root);
-  }));
-  root.querySelector("[data-action='apply-suggestion']")?.addEventListener("click", (event) => {
-    const warmup = event.currentTarget.dataset.warmup === "true";
-    draftSet = suggestedDraftSet(event.currentTarget.closest("[data-form='set']").dataset.id, { warmup });
-    strengthDraftDirty = false;
-    pendingSuggestionType = null;
-    render();
-  });
-  root.querySelectorAll("[data-action='delete-set']").forEach((button) => button.addEventListener("click", (event) => {
-    event.stopPropagation();
-    deleteSet(button.dataset.id);
-  }));
-  root.querySelectorAll("[data-action='edit-set']").forEach((button) => button.addEventListener("click", (event) => {
-    event.stopPropagation();
-    startEditSet(button.dataset.id);
-  }));
-  root.querySelector("[data-action='cancel-edit']")?.addEventListener("click", () => {
-    finishSetEditing();
-    render();
-  });
-  root.querySelectorAll("[data-action='progress-exercise']").forEach((button) => button.addEventListener("click", () => setRoute({ name: "progress", id: button.dataset.id })));
-  root.querySelectorAll("[data-action='select-progress-card']").forEach((button) => button.addEventListener("click", () => setRoute({ name: "progress", id: button.dataset.id })));
-  root.querySelectorAll("[data-action='progress-tab']").forEach((button) => button.addEventListener("click", () => {
-    progressChartTab = button.dataset.tab || "strength";
-    render();
-  }));
-  root.querySelectorAll("[data-action='cardio-progress-tab']").forEach((button) => button.addEventListener("click", () => {
-    cardioProgressTab = button.dataset.tab || "performance";
-    render();
-  }));
-  root.querySelector("[data-action='toggle-progress-explanation']")?.addEventListener("click", () => {
-    progressExplanationOpen = !progressExplanationOpen;
-    render();
-  });
-  root.querySelectorAll("[data-action='toggle-progress-warmup']").forEach((button) => button.addEventListener("click", () => {
-    const key = button.dataset.key;
-    expandedProgressWarmups.has(key) ? expandedProgressWarmups.delete(key) : expandedProgressWarmups.add(key);
-    render();
-  }));
-  root.querySelector("[data-action='edit-exercise']")?.addEventListener("click", (event) => openEditDialog(event.currentTarget.dataset.id));
-  root.querySelectorAll("[data-action='close-exercise-editor']").forEach((button) => button.addEventListener("click", () => {
-    editingExerciseId = null;
-    render();
-  }));
-  root.querySelector("[data-action='delete-exercise']")?.addEventListener("click", (event) => deleteExercise(event.currentTarget.dataset.id));
-  root.querySelector("[data-action='export']")?.addEventListener("click", exportJson);
-  root.querySelector("[data-action='import-file']")?.addEventListener("change", importJson);
-  root.querySelector("[data-action='check-update']")?.addEventListener("click", checkForUpdates);
-  root.querySelector("[data-action='toggle-technical']")?.addEventListener("click", () => {
-    settingsTechnicalOpen = !settingsTechnicalOpen;
-    render();
-  });
-  root.querySelector("[data-setting='rest-timer']")?.addEventListener("change", (event) => {
-    state.settings.restTimerEnabled = event.target.checked;
-    saveState();
-    if (!event.target.checked) stopRestTimer();
-    else {
-      render();
-    }
-  });
-  root.querySelector("[data-setting='rest-seconds']")?.addEventListener("change", (event) => {
-    state.settings.restTimerSeconds = Number(event.target.value);
-    saveState();
-  });
-  root.querySelector("[data-action='undo-last']")?.addEventListener("click", undoLastChange);
-  root.querySelector("[data-action='stop-timer']")?.addEventListener("click", stopRestTimer);
-}
-
-function bindHomeCatalogEvents(scope) {
-  scope.querySelectorAll("[data-action='toggle-favorite']").forEach((button) => button.addEventListener("click", (event) => {
-    event.stopPropagation();
+  },
+  "toggle-favorite": (button) => {
     const favorites = new Set(state.settings.favoriteExerciseIds || []);
     favorites.has(button.dataset.id) ? favorites.delete(button.dataset.id) : favorites.add(button.dataset.id);
     state.settings.favoriteExerciseIds = [...favorites];
     saveState();
+    haptic(8);
     render();
-  }));
-  scope.querySelectorAll("[data-action='toggle-exercise-group']").forEach((button) => button.addEventListener("click", () => {
-    const key = button.dataset.group;
-    expandedExerciseGroups.has(key) ? expandedExerciseGroups.delete(key) : expandedExerciseGroups.add(key);
+  },
+  "toggle-form": () => {
+    if (exerciseFormOpen) return closeOverlay();
+    exerciseFormOpen = true;
+    openOverlay();
+  },
+  "edit-exercise": (button) => {
+    captureForm();
+    editingExerciseId = button.dataset.id;
+    openOverlay();
+  },
+  "close-overlay": closeOverlay,
+  "delete-exercise": (button) => deleteExercise(button.dataset.id),
+  "toggle-exercise-menu": () => {
+    captureForm();
+    exerciseMenuOpen = !exerciseMenuOpen;
     render();
-  }));
-  scope.querySelectorAll("[data-open-exercise]").forEach((card) => card.addEventListener("click", () => {
-    strengthDraftDirty = false;
-    pendingSuggestionType = null;
+  },
+  "open-coach": openCoachSheet,
+  "apply-coach": applyCoachRecommendation,
+  "toggle-note": () => {
+    captureForm();
+    noteOpen = !noteOpen;
+    render();
+    if (noteOpen) document.querySelector("[name='note']")?.focus();
+  },
+  "set-type": (button) => {
+    const warmup = button.dataset.warmup === "true";
+    captureForm();
+    if (editingSetId) editDraft.warmup = warmup;
+    else if (Boolean(draftSet.warmup) !== warmup) draftSet = suggestedDraftSet(route.id, { warmup });
     keypadOpen = false;
-    strengthOptionsOpen = false;
-    rirHelpOpen = false;
-    formError = "";
-    setRoute({ name: "exercise", id: card.dataset.openExercise });
-  }));
-}
-
-function handleKeypad(key) {
-  const field = activeSetField === "reps" ? "reps" : "weight";
-  const form = document.querySelector("[data-form='set']");
-  let value = String(form?.elements[field]?.value || draftSet[field] || "");
-  if (key === "clear") value = "";
-  else if (key === "back") value = value.slice(0, -1);
-  else if (key === "dot") {
-    if (field === "weight" && !value.includes(".")) value = value ? `${value}.` : "0.";
-  } else if (/^\d$/.test(key)) {
-    if (field === "reps") {
-      value = `${value}${key}`.replace(/^0+(?=\d)/, "").slice(0, 3);
+    render();
+  },
+  "apply-set-chip": (button) => {
+    haptic(10);
+    const values = { weight: button.dataset.weight, reps: button.dataset.reps, warmup: button.dataset.warmup === "true" };
+    if (overlayOpen()) {
+      draftSet = { ...values, reserve: "" };
+      closeOverlay();
     } else {
-      const next = `${value}${key}`;
-      const [whole, fraction = ""] = next.split(".");
-      value = `${whole.slice(0, 3)}${next.includes(".") ? `.${fraction.slice(0, 1)}` : ""}`;
+      updateDraft(values);
     }
+  },
+  "apply-cardio": (button) => {
+    const set = state.sets.find((item) => item.id === button.dataset.id);
+    if (!set) return;
+    haptic(10);
+    updateDraft(cardioFormValues(set));
+  },
+  "cardio-duration": (button) => updateDraft({ minutes: button.dataset.minutes, seconds: button.dataset.seconds }),
+  "cardio-distance": (button) => updateDraft({ distanceM: button.dataset.distance }),
+  "cardio-setting": (button) => updateDraft({ setting: button.dataset.setting }),
+  "keypad-next": () => openKeypad("reps"),
+  "close-keypad": () => {
+    captureForm();
+    keypadOpen = false;
+    nativeKeyboard = false;
+    render();
+  },
+  "toggle-keyboard": () => {
+    captureForm();
+    nativeKeyboard = !nativeKeyboard;
+    render();
+    document.querySelector(`[data-set-field='${activeSetField}']`)?.focus();
+  },
+  "edit-set": (button) => startEditSet(button.dataset.id),
+  "delete-set": (button) => deleteSet(button.dataset.id),
+  "cancel-edit": () => {
+    finishSetEditing();
+    render();
+  },
+  "progress-tab": (button) => {
+    progressChartTab = button.dataset.tab;
+    render();
+  },
+  "toggle-progress-explanation": () => {
+    progressExplanationOpen = !progressExplanationOpen;
+    render();
+  },
+  "history-day": (button) => {
+    const key = button.dataset.day;
+    activeHistoryDay = activeHistoryDay === key ? null : key;
+    const [year, month] = key.split("-").map(Number);
+    historyCursor = new Date(year, month - 1, 1);
+    render();
+  },
+  "history-exercise": (button) => {
+    const key = button.dataset.key;
+    expandedHistoryExercises.has(key) ? expandedHistoryExercises.delete(key) : expandedHistoryExercises.add(key);
+    render();
+  },
+  "history-month": (button) => {
+    historyCursor = shiftMonth(historyCursor, Number(button.dataset.delta));
+    render();
+  },
+  "toggle-calendar": () => {
+    historyCalendarOpen = !historyCalendarOpen;
+    render();
+  },
+  language: () => {
+    currentLanguage = currentLanguage === "et" ? "ru" : "et";
+    saveState();
+    document.querySelector(".update-prompt")?.remove();
+    render();
+    if (waitingServiceWorker) showUpdatePrompt(waitingServiceWorker);
+  },
+  export: exportJson,
+  "export-recovery": () => downloadText(localStorage.getItem(RECOVERY_KEY) || "", `training-log-recovery-${dayKey(Date.now())}.json`),
+  "check-update": checkForUpdates,
+  "toggle-technical": () => {
+    settingsTechnicalOpen = !settingsTechnicalOpen;
+    render();
+  },
+  "undo-last": undoLastChange,
+  "stop-timer": () => {
+    captureForm();
+    stopRestTimer();
+  },
+  "extend-timer": () => {
+    restTimerEnd += 30_000;
+    restTimerTotal = Math.max(restTimerTotal, restTimerSecondsLeft());
+    document.querySelector(".rest-timer-value").textContent = formatDuration(restTimerSecondsLeft());
+  },
+  install: async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    deferredInstallPrompt = null;
+    document.querySelector(".install-button")?.setAttribute("hidden", "");
   }
-  if (form) {
-    form.elements[field].value = value;
-    if (!editingSetId) draftSet[field] = value;
-  } else {
-    draftSet[field] = value;
-  }
-  strengthDraftDirty = true;
-  pendingSuggestionType = null;
-}
+};
 
-async function saveExercise(event) {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const data = new FormData(form);
-  const file = data.get("image");
-  const image = file && file.size ? await fileToDataUrl(file) : "";
-  const equipmentType = String(data.get("equipmentType") || "other");
-  const dumbbellCount = equipmentType === "dumbbell" ? Math.max(1, Math.min(2, Number(data.get("dumbbellCount")) || 2)) : 1;
-  const barWeight = ["barbell", "smith"].includes(equipmentType) ? Math.max(0, Number(data.get("barWeight")) || 0) : 0;
-  const repMin = Math.max(1, Math.round(Number(data.get("coachRepMin")) || 8));
-  const repMax = Math.max(repMin, Math.round(Number(data.get("coachRepMax")) || 12));
-  const weightIncrement = Math.max(0.25, Number(data.get("weightIncrement")) || defaultWeightIncrement(equipmentType, dumbbellCount));
-  const existing = form.dataset.id ? state.exercises.find((exercise) => exercise.id === form.dataset.id) : null;
-  if (existing) {
-    existing.name = String(data.get("name")).trim() || existing.name;
-    existing.icon = String(data.get("icon")).trim() || existing.icon || "🏋️";
-    existing.category = data.get("category");
-    existing.equipmentType = equipmentType;
-    existing.dumbbellCount = dumbbellCount;
-    existing.barWeight = barWeight;
-    existing.weightIncrement = weightIncrement;
-    existing.coachRepMin = repMin;
-    existing.coachRepMax = repMax;
-    if (image) existing.image = image;
-    editingExerciseId = null;
-  } else {
-    state.exercises.push({
-      id: uid(),
-      name: String(data.get("name")).trim(),
-      icon: String(data.get("icon")).trim() || "🏋️",
-      image,
-      category: data.get("category"),
-      equipmentType,
-      dumbbellCount,
-      barWeight,
-      weightIncrement,
-      coachRepMin: repMin,
-      coachRepMax: repMax,
-      createdAt: Date.now()
-    });
-  }
-  exerciseFormOpen = false;
-  saveState();
-  haptic(12);
-  notify(existing ? "Упражнение обновлено" : "Упражнение добавлено");
-  render();
-}
-
-function saveSet(event) {
-  event.preventDefault();
-  const form = event.currentTarget;
-  form.querySelector(".save-set")?.classList.add("is-saving");
-  const data = new FormData(form);
-  const existing = state.sets.find((set) => set.id === editingSetId);
-  const previousSnapshot = existing ? structuredClone(existing) : null;
-  const note = String(data.get("note") || "").trim();
-  if (form.dataset.kind === "cardio") {
-    const minutes = Number(data.get("minutes"));
-    const seconds = Number(data.get("seconds") || 0);
-    const distanceM = Number(data.get("distanceM"));
-    const durationSec = minutes * 60 + seconds;
-    const setting = String(data.get("setting") || "").trim();
-    if (
-      !Number.isInteger(minutes) ||
-      !Number.isInteger(seconds) ||
-      minutes < 0 ||
-      seconds < 0 ||
-      seconds > 59 ||
-      durationSec <= 0 ||
-      !Number.isFinite(distanceM) ||
-      distanceM <= 0
-    ) {
-      formError = durationSec <= 0 ? "Время должно быть больше 0" : "Дистанция должна быть больше 0";
-      render();
+function bindAppEvents(app) {
+  app.addEventListener("click", (event) => {
+    const { target } = event;
+    const control = target.closest("[data-action], [data-open-exercise], [data-step-field], [data-key], [data-rir-value], [data-set-field], .trend-hit");
+    if (!control) {
+      if (keypadOpen && !target.closest(".keypad, .workout-values")) actions["close-keypad"]();
       return;
     }
-    if (existing) {
-      existing.type = "cardio";
-      existing.durationSec = durationSec;
-      existing.distanceM = Math.round(distanceM);
-      existing.setting = setting;
-      existing.note = note;
-      delete existing.durationMin;
-      delete existing.distanceKm;
-      delete existing.weight;
-      delete existing.reps;
-      delete existing.reserve;
-      delete existing.effort;
-      delete existing.warmup;
-      existing.updatedAt = Date.now();
-      lastTouchedSetId = existing.id;
-      finishSetEditing();
-      notify("Кардио изменено", "success");
-      showUndo({ kind: "restore", snapshot: previousSnapshot, message: "Кардио изменено" });
-    } else {
-      const id = uid();
-      state.sets.push({
-        id,
-        type: "cardio",
-        exerciseId: form.dataset.id,
-        durationSec,
-        distanceM: Math.round(distanceM),
-        setting,
-        note,
-        createdAt: Date.now()
-      });
-      lastTouchedSetId = id;
-      draftCardio = { minutes: String(minutes), seconds: String(seconds), distanceM: String(Math.round(distanceM)), setting };
-      draftNote = "";
-      showUndo({ kind: "delete", setId: id, message: "Кардио записано" });
-      notify("Кардио записано", "success");
+    // A backdrop only reacts to taps on itself, not on the dialog inside it.
+    if (control.classList.contains("modal-backdrop") && target !== control) return;
+    if (control.dataset.openExercise) return setRoute({ name: "exercise", id: control.dataset.openExercise });
+    if (control.dataset.stepField) return stepField(control);
+    if (control.dataset.key) return handleKeypad(control.dataset.key);
+    if (control.dataset.rirValue) return chooseRir(Number(control.dataset.rirValue));
+    if (control.dataset.setField) return nativeKeyboard ? undefined : openKeypad(control.dataset.setField);
+    if (control.dataset.detail) {
+      const figure = control.closest(".trend");
+      figure.querySelector("figcaption").textContent = control.dataset.detail;
+      figure.querySelectorAll(".trend-hit").forEach((item) => item.classList.toggle("active", item === control));
+      return;
     }
-    haptic([12, 30, 12]);
-    formError = "";
+    if (control.dataset.action !== "import-file") actions[control.dataset.action]?.(control);
+  });
+  app.addEventListener("keydown", (event) => {
+    if ((event.key === "Enter" || event.key === " ") && event.target.matches("[role='button'][data-open-exercise]")) {
+      event.preventDefault();
+      event.target.click();
+    }
+  });
+  app.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (event.target.dataset.form === "set") saveSet(event.target);
+    if (event.target.dataset.form === "exercise") saveExercise(event.target);
+  });
+  app.addEventListener("input", ({ target }) => {
+    if (target.id === "search") {
+      exerciseSearchQuery = target.value;
+      const groups = app.querySelector(".exercise-groups");
+      groups.outerHTML = renderHomeExerciseGroups();
+      localizeUi(app.querySelector(".exercise-groups"));
+    } else if (target.dataset.dayNote) {
+      state.dayNotes[target.dataset.dayNote] = target.value;
+      saveState();
+    } else if (target.closest("[data-form='set']")) {
+      captureForm();
+      if (target.dataset.setField) refreshStrengthForm();
+    }
+  });
+  app.addEventListener("change", ({ target }) => {
+    const form = target.closest("[data-form='exercise']");
+    if (form && (target.name === "equipmentType" || target.name === "dumbbellCount")) updateExerciseForm(form);
+    if (target.matches("[data-image-input]")) {
+      target.closest(".file-picker").querySelector(".file-picker-text").textContent = target.files?.[0]?.name || localizeText("Выбрать файл");
+    }
+    if (target.dataset.action === "import-file") importJson(target);
+    if (target.dataset.setting === "rest-timer") {
+      state.settings.restTimerEnabled = target.checked;
+      saveState();
+      target.checked ? render() : stopRestTimer();
+    }
+    if (target.dataset.setting === "rest-seconds") {
+      state.settings.restTimerSeconds = Number(target.value);
+      saveState();
+    }
+    if (target.dataset.setting === "keep-awake") {
+      state.settings.keepAwake = target.checked;
+      saveState();
+      updateWakeLock();
+    }
+  });
+}
+
+function updateExerciseForm(form) {
+  const type = form.elements.equipmentType.value;
+  const count = Number(form.elements.dumbbellCount.value) || 2;
+  const usesBar = ["barbell", "smith"].includes(type);
+  if (form.elements.weightIncrement) form.elements.weightIncrement.value = String(defaultWeightIncrement(type, count));
+  form.querySelector(".dumbbell-count-field").classList.toggle("is-hidden", type !== "dumbbell");
+  form.querySelector(".bar-weight-field").classList.toggle("is-hidden", !usesBar);
+  if (usesBar && form.elements.barWeight.value === "") form.elements.barWeight.value = "20";
+  updateExerciseWeightSemantics(form);
+}
+
+function strengthForm() {
+  return document.querySelector("[data-form='set'][data-kind='strength']");
+}
+
+function refreshStrengthForm() {
+  const form = strengthForm();
+  if (!form) return;
+  updateStrengthWeightHint(form);
+  refreshStrengthValidity(form);
+}
+
+function stepField(button) {
+  const form = strengthForm();
+  const input = form.elements[button.dataset.stepField];
+  const weight = button.dataset.stepField === "weight";
+  const exercise = state.exercises.find((item) => item.id === form.dataset.id);
+  const minimum = !weight ? 1 : exercise?.equipmentType === "bodyweight" ? 0 : 0.25;
+  const next = Math.max(minimum, (parseLoad(input.value) || 0) + Number(button.dataset.delta));
+  input.value = String(weight ? Math.round(next * 100) / 100 : Math.round(next));
+  haptic(6);
+  captureForm();
+  refreshStrengthForm();
+}
+
+function chooseRir(value) {
+  const form = strengthForm();
+  form.elements.reserve.value = value;
+  captureForm();
+  syncReserveUi(document, value);
+  refreshStrengthForm();
+  haptic(8);
+}
+
+function openKeypad(field) {
+  captureForm();
+  activeSetField = field;
+  keypadOpen = true;
+  keypadFresh = true;
+  render();
+  if (nativeKeyboard) document.querySelector(`[data-set-field='${field}']`)?.focus();
+}
+
+// The first digit replaces the suggested value, later digits extend it.
+function handleKeypad(key) {
+  const form = strengthForm();
+  if (!form) return;
+  const input = form.elements[activeSetField];
+  const weight = activeSetField === "weight";
+  let value = keypadFresh && key !== "back" ? "" : input.value.replace(",", ".");
+  keypadFresh = false;
+  if (key === "clear") value = "";
+  else if (key === "back") value = value.slice(0, -1);
+  else if (key === "dot") value = weight && !value.includes(".") ? `${value || "0"}.` : value;
+  else {
+    const [whole, fraction] = `${value}${key}`.split(".");
+    value = whole.replace(/^0+(?=\d)/, "").slice(0, 3) + (fraction == null ? "" : `.${fraction.slice(0, 2)}`);
+  }
+  input.value = value;
+  haptic(5);
+  captureForm();
+  refreshStrengthForm();
+}
+
+async function saveExercise(form) {
+  const data = new FormData(form);
+  const name = String(data.get("name")).trim();
+  if (!name) return;
+  const file = data.get("image");
+  let image = "";
+  if (file?.size) {
+    try {
+      image = await shrinkImage(URL.createObjectURL(file));
+    } catch {
+      alert(tr("Не удалось открыть картинку.", "Pilti ei õnnestunud avada."));
+      return;
+    }
+  }
+  const equipmentType = String(data.get("equipmentType") || "other");
+  const dumbbellCount = equipmentType === "dumbbell" ? Math.max(1, Math.min(2, Number(data.get("dumbbellCount")) || 2)) : 1;
+  const existing = form.dataset.id ? state.exercises.find((exercise) => exercise.id === form.dataset.id) : null;
+  const repMin = Math.max(1, Math.round(Number(data.get("coachRepMin")) || existing?.coachRepMin || 8));
+  const values = {
+    name,
+    icon: String(data.get("icon")).trim() || "🏋️",
+    category: data.get("category"),
+    equipmentType,
+    dumbbellCount,
+    barWeight: ["barbell", "smith"].includes(equipmentType) ? Math.max(0, parseLoad(data.get("barWeight")) || 0) : 0,
+    weightIncrement: Math.max(0.25, Number(data.get("weightIncrement")) || existing?.weightIncrement || defaultWeightIncrement(equipmentType, dumbbellCount)),
+    coachRepMin: repMin,
+    coachRepMax: Math.max(repMin, Math.round(Number(data.get("coachRepMax")) || existing?.coachRepMax || 12))
+  };
+  haptic(12);
+  if (existing) {
+    Object.assign(existing, values, image ? { image } : {});
+    saveState();
+    notify("Упражнение обновлено", "success");
+    closeOverlay();
+    return;
+  }
+  const id = uid();
+  state.exercises.push({ id, ...values, image, createdAt: Date.now() });
+  saveState();
+  clearOverlay();
+  exerciseSearchQuery = "";
+  // Someone adding an exercise is about to do it.
+  setRoute({ name: "exercise", id }, { historyMode: "replace" });
+}
+
+function cardioFormValues(set) {
+  const seconds = cardioDurationSec(set);
+  return {
+    minutes: String(Math.floor(seconds / 60)),
+    seconds: String(seconds % 60 || ""),
+    distanceM: String(Math.round(cardioDistanceM(set)) || ""),
+    setting: String(set.setting || "")
+  };
+}
+
+function readCardioForm(values, exercise) {
+  const minutes = Number(values.minutes || 0);
+  const seconds = Number(values.seconds || 0);
+  const distanceM = Number(String(values.distanceM || 0).replace(/\s/g, "").replace(",", "."));
+  const durationSec = minutes * 60 + seconds;
+  if (!Number.isInteger(minutes) || minutes < 0 || !Number.isInteger(seconds) || seconds < 0) return { error: "Время должно быть больше 0" };
+  if (seconds > 59) return { error: tr("Секунды — от 0 до 59", "Sekundid peavad olema 0–59") };
+  if (durationSec <= 0) return { error: "Время должно быть больше 0" };
+  if (!Number.isFinite(distanceM) || distanceM < 0 || (distanceM === 0 && isRowingExercise(exercise))) return { error: "Дистанция должна быть больше 0" };
+  return { values: { type: "cardio", durationSec, distanceM: Math.round(distanceM), setting: String(values.setting || "").trim() } };
+}
+
+function saveSet(form) {
+  captureForm();
+  const existing = state.sets.find((set) => set.id === editingSetId);
+  const exerciseId = form.dataset.id;
+  const exercise = state.exercises.find((item) => item.id === exerciseId);
+  const cardio = form.dataset.kind === "cardio";
+  const draft = existing ? editDraft : cardio ? draftCardio : draftSet;
+  let values;
+  let error;
+  if (cardio) {
+    ({ values, error } = readCardioForm(draft, exercise));
+  } else {
+    error = validateStrengthDraft(draft, exercise);
+    values = {
+      type: "strength",
+      weight: parseLoad(draft.weight),
+      reps: Number(draft.reps),
+      reserve: draft.reserve === "" || draft.reserve == null ? null : Number(draft.reserve),
+      warmup: Boolean(draft.warmup)
+    };
+  }
+  const when = existing ? new Date(draft.when).getTime() : Date.now();
+  if (!error && (!Number.isFinite(when) || when > Date.now() + 60_000)) error = tr("Проверьте дату", "Kontrolli kuupäeva");
+  if (error) {
+    formError = error;
+    render();
+    return;
+  }
+  formError = "";
+  keypadOpen = false;
+  nativeKeyboard = false;
+  haptic([12, 30, 12]);
+
+  if (existing) {
+    const snapshot = structuredClone(existing);
+    // The field has minute precision: keep the exact time unless it was changed.
+    const createdAt = localDateTime(existing.createdAt) === draft.when ? existing.createdAt : when;
+    Object.assign(existing, values, { note: String(draft.note || "").trim(), createdAt, updatedAt: Date.now() });
+    lastTouchedSetId = existing.id;
+    finishSetEditing();
+    showUndo({ kind: "restore", snapshot, message: cardio ? "Кардио изменено" : "Подход изменён" });
     saveState();
     render();
     return;
   }
-  const weight = Number(String(data.get("weight")).replace(",", "."));
-  const reps = Number(data.get("reps"));
-  const reserveRaw = data.get("reserve");
-  const reserve = reserveRaw === "" || reserveRaw == null ? "" : Number(reserveRaw);
-  const warmup = data.get("warmup") === "on";
-  const validation = validateStrengthDraft({ weight: data.get("weight"), reps: data.get("reps"), reserve, warmup });
-  if (validation) {
-    formError = validation;
-    render();
-    return;
-  }
-  if (existing) {
-    existing.type = "strength";
-    existing.weight = weight;
-    existing.reps = reps;
-    existing.reserve = reserve;
-    existing.note = note;
-    delete existing.durationSec;
-    delete existing.distanceM;
-    delete existing.durationMin;
-    delete existing.distanceKm;
-    delete existing.setting;
-    delete existing.effort;
-    existing.warmup = warmup;
-    existing.updatedAt = Date.now();
-    lastTouchedSetId = existing.id;
-    finishSetEditing();
-    strengthDraftDirty = false;
-    pendingSuggestionType = null;
-    keypadOpen = false;
-    notify("Подход изменён", "success");
-    showUndo({ kind: "restore", snapshot: previousSnapshot, message: "Подход изменён" });
+
+  const set = { id: uid(), exerciseId, ...values, note: draftNote.trim(), createdAt: when };
+  const undoDraft = { ...draft };
+  state.sets.push(set);
+  lastTouchedSetId = set.id;
+  draftNote = "";
+  noteOpen = false;
+  let message = cardio ? "Кардио записано" : "Разминка записана";
+  let tone = "";
+  if (cardio) {
+    draftCardio = { minutes: "", seconds: "", distanceM: "", setting: values.setting };
+    message = cardioFeedback(set) ? `${localizeText(message)}: ${cardioFeedback(set)}` : message;
   } else {
-    const id = uid();
-    state.sets.push({
-      id,
-      type: "strength",
-      exerciseId: form.dataset.id,
-      weight,
-      reps,
-      reserve,
-      warmup,
-      note,
-      createdAt: Date.now()
-    });
-    lastTouchedSetId = id;
-    draftSet = suggestedDraftSet(form.dataset.id, { weight: String(weight), reps: String(reps), reserve: "", warmup });
-    strengthDraftDirty = false;
-    pendingSuggestionType = null;
-    keypadOpen = false;
-    draftNote = "";
-    noteOpen = false;
-    notify(warmup ? "Разминка записана" : "Подход записан", "success");
-    showUndo({ kind: "delete", setId: id, message: warmup ? "Разминка записана" : "Подход записан" });
+    draftSet = suggestedDraftSet(exerciseId, { weight: String(values.weight), reps: String(values.reps) });
+    const result = assessSet(set, setsForExercise(exerciseId));
+    if (result) {
+      message = assessmentText(result);
+      tone = result.kind === "record" ? "record" : "";
+      if (tone) haptic([20, 40, 20, 40, 60]);
+    }
+    startRestTimer();
   }
-  haptic([12, 30, 12]);
-  formError = "";
+  showUndo({ kind: "delete", setId: set.id, draft: undoDraft, message, tone });
   saveState();
-  if (!existing) startRestTimer();
+  // Ask the browser not to evict the diary once there is something to lose.
+  navigator.storage?.persist?.().catch(() => {});
   render();
 }
 
 function undoLastChange() {
   if (!undoRecord) return;
+  captureForm();
   const record = undoRecord;
   clearUndo();
   if (record.kind === "delete") {
+    const removed = state.sets.find((set) => set.id === record.setId);
     state.sets = state.sets.filter((set) => set.id !== record.setId);
     window.clearInterval(restTimerTick);
     restTimerTick = null;
     restTimerEnd = null;
+    if (removed && record.draft && route.name === "exercise" && route.id === removed.exerciseId && !editingSetId) {
+      if (isCardioSet(removed)) draftCardio = record.draft;
+      else draftSet = record.draft;
+      draftNote = removed.note || "";
+    }
   }
-  if (record.kind === "restore" && record.snapshot) {
+  if (record.kind === "restore") {
     const index = state.sets.findIndex((set) => set.id === record.snapshot.id);
     if (index >= 0) state.sets[index] = record.snapshot;
   }
-  if (record.kind === "insert" && record.snapshot) {
-    const index = Math.max(0, Math.min(Number(record.index) || 0, state.sets.length));
-    state.sets.splice(index, 0, record.snapshot);
+  if (record.kind === "insert") {
+    state.sets.splice(Math.max(0, Math.min(record.index, state.sets.length)), 0, record.snapshot);
   }
+  if (record.kind === "state") state = record.state;
   saveState();
   notify("Последнее действие отменено");
   render();
 }
 
 function deleteSet(id) {
-  if (!confirm(localizeText("Удалить запись?"))) return;
   const index = state.sets.findIndex((set) => set.id === id);
   if (index < 0) return;
-  const snapshot = { ...state.sets[index] };
-  state.sets.splice(index, 1);
-  showUndo({ kind: "insert", snapshot, index, message: "Запись удалена" });
+  const [snapshot] = state.sets.splice(index, 1);
   if (editingSetId === id) finishSetEditing();
+  showUndo({ kind: "insert", snapshot, index, message: "Запись удалена" });
   saveState();
   haptic(20);
-  notify("Запись удалена");
   render();
 }
 
 function startEditSet(id) {
   const set = state.sets.find((item) => item.id === id);
-  if (!set) return;
-  editingReturnRoute = route.name === "history"
-    ? {
-        name: "history",
-        activeHistoryDay,
-        historyCursor: historyCursor.toISOString()
-      }
-    : null;
+  if (!set || !state.exercises.some((exercise) => exercise.id === set.exerciseId)) return;
+  if (route.name === "exercise" && !editingSetId) captureForm();
+  if (route.name === "history") {
+    editingReturnRoute = { name: "history", activeHistoryDay, historyCursor: historyCursor.toISOString() };
+  } else if (!editingSetId) {
+    editingReturnRoute = null;
+  }
   editingSetId = id;
-  activeSetField = "weight";
+  editDraft = {
+    ...(isCardioSet(set) ? cardioFormValues(set) : {
+      weight: String(set.weight),
+      reps: String(set.reps),
+      reserve: set.warmup && set.reserve == null ? "" : reserveValue(set),
+      warmup: Boolean(set.warmup)
+    }),
+    note: set.note || "",
+    when: localDateTime(set.createdAt)
+  };
   lastTouchedSetId = id;
+  keypadOpen = false;
+  noteOpen = false;
+  formError = "";
   setRoute({ name: "exercise", id: set.exerciseId });
 }
 
-function openEditDialog(id) {
-  editingExerciseId = id;
-  render();
-}
-
 function deleteExercise(id) {
-  const hasSets = state.sets.some((set) => set.exerciseId === id);
-  if (hasSets && !confirm(localizeText("У упражнения есть история. Удалить упражнение и все его подходы?"))) return;
+  const count = state.sets.filter((set) => set.exerciseId === id).length;
+  const question = count
+    ? "У упражнения есть история. Удалить упражнение и все его подходы?"
+    : tr("Удалить упражнение?", "Kas kustutada harjutus?");
+  if (!confirm(localizeText(question))) return;
+  const previous = structuredClone(state);
   state.exercises = state.exercises.filter((exercise) => exercise.id !== id);
   state.sets = state.sets.filter((set) => set.exerciseId !== id);
-  editingExerciseId = null;
+  state.settings.favoriteExerciseIds = state.settings.favoriteExerciseIds.filter((item) => item !== id);
+  exerciseDrafts.delete(id);
   saveState();
-  if (route.name === "exercise" && route.id === id) setRoute({ name: "home" }, { historyMode: "replace" });
-  else render();
+  showUndo({ kind: "state", state: previous, message: tr("Упражнение удалено", "Harjutus on kustutatud") });
+  clearOverlay();
+  setRoute({ name: "home" }, { historyMode: "replace" });
 }
 
-function fileToDataUrl(file) {
+// Pictures are icons here. Full-size photos used to fill the browser storage.
+function shrinkImage(source) {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
+    const image = new Image();
+    image.onload = () => {
+      const scale = Math.min(1, 256 / Math.max(image.naturalWidth, image.naturalHeight, 1));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+      if (source.startsWith("blob:")) URL.revokeObjectURL(source);
+      resolve(canvas.toDataURL("image/webp", 0.85));
+    };
+    image.onerror = reject;
+    image.src = source;
   });
 }
 
-function exportJson() {
-  const payload = { ...state, schemaVersion: DATA_VERSION, exportedAt: new Date().toISOString() };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `training-log-${dayKey(Date.now())}.json`;
-  link.click();
-  URL.revokeObjectURL(url);
+async function shrinkStoredImages(target) {
+  let changed = false;
+  for (const exercise of target.exercises) {
+    if (!exercise.image?.startsWith("data:image/") || exercise.image.length < 60_000) continue;
+    try {
+      const image = await shrinkImage(exercise.image);
+      if (image.length < exercise.image.length) {
+        exercise.image = image;
+        changed = true;
+      }
+    } catch {
+      // Keep the original picture if the browser cannot decode it.
+    }
+  }
+  return changed;
 }
 
-async function importJson(event) {
-  const file = event.target.files?.[0];
+function downloadText(text, name) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function exportJson() {
+  captureForm();
+  state.settings.lastExportAt = Date.now();
+  downloadText(JSON.stringify({ ...state, schemaVersion: DATA_VERSION, exportedAt: new Date().toISOString() }, null, 2), `training-log-${dayKey(Date.now())}.json`);
+  saveState();
+  render();
+}
+
+async function importJson(input) {
+  const file = input.files?.[0];
   if (!file) return;
+  let backup;
   try {
-    const parsed = JSON.parse(await file.text());
-    const imported = migrateState(parsed);
-    const replace = confirm(localizeText("Заменить текущие локальные данные импортированным файлом?"));
-    if (!replace) return;
-    state = imported;
-    saveState();
-    setRoute({ name: "settings" }, { historyMode: "replace" });
-  } catch {
-    alert(localizeText("Не удалось прочитать JSON-файл."));
+    backup = readBackup(await file.text(), { language: currentLanguage });
+  } catch (error) {
+    alert(error.message === "newer"
+      ? tr("Копия сделана в более новой версии приложения. Сначала обновите приложение.", "Varukoopia on tehtud uuema versiooniga. Uuenda esmalt rakendust.")
+      : tr("Это не резервная копия журнала. Текущие данные не изменены.", "See pole treeningpäeviku varukoopia. Praegused andmed jäid muutmata."));
+    return;
   } finally {
-    event.target.value = "";
+    input.value = "";
+  }
+  const { state: imported, skippedSets } = backup;
+  const dates = imported.sets.map((set) => set.createdAt).sort((a, b) => a - b);
+  const period = dates.length ? `, ${formatDate(dates[0])}–${formatDate(dates.at(-1))}` : "";
+  const summary = tr(
+    `В копии: упражнений ${imported.exercises.length}, подходов ${imported.sets.length}${period}.`,
+    `Varukoopias: harjutusi ${imported.exercises.length}, seeriaid ${imported.sets.length}${period}.`
+  ) + (skippedSets ? tr(` Повреждённых записей пропущено: ${skippedSets}.`, ` Vahele jäetud vigaseid kirjeid: ${skippedSets}.`) : "");
+  const replacing = state.sets.length ? tr(
+    `\n\nСейчас в приложении подходов: ${state.sets.length}. Они будут заменены.`,
+    `\n\nRakenduses on praegu seeriaid: ${state.sets.length}. Need asendatakse.`
+  ) : "";
+  if (!confirm(`${summary}${replacing}\n\n${tr("Загрузить копию?", "Kas laadida varukoopia?")}`)) return;
+  await shrinkStoredImages(imported);
+  const previous = state;
+  state = imported;
+  exerciseDrafts.clear();
+  lastTouchedSetId = null;
+  if (!saveState()) {
+    state = previous;
+    saveState();
+    alert(tr("Копия не поместилась в память браузера. Текущие данные не изменены.", "Varukoopia ei mahtunud brauseri mällu. Praegused andmed jäid muutmata."));
+    return;
+  }
+  showUndo({ kind: "state", state: previous, message: tr(`Загружено подходов: ${imported.sets.length}`, `Laaditud seeriaid: ${imported.sets.length}`) });
+  setRoute({ name: "home" });
+}
+
+async function updateWakeLock() {
+  const wanted = route.name === "exercise" && state.settings.keepAwake !== false && document.visibilityState === "visible";
+  if (!wanted) {
+    wakeLock?.release().catch(() => {});
+    wakeLock = null;
+    return;
+  }
+  if (!("wakeLock" in navigator) || (wakeLock && !wakeLock.released)) return;
+  try {
+    const lock = await navigator.wakeLock.request("screen");
+    if (route.name === "exercise") wakeLock = lock;
+    else lock.release();
+  } catch {
+    // Battery saver may refuse; the app works without it.
   }
 }
 
 async function checkForUpdates() {
-  if (!serviceWorkerRegistration) {
+  const registration = serviceWorkerRegistration;
+  if (!registration) {
     alert(localizeText("Service worker ещё не зарегистрирован."));
     return;
   }
-  await serviceWorkerRegistration.update();
-  if (serviceWorkerRegistration.waiting) {
-    showUpdatePrompt(serviceWorkerRegistration.waiting);
-  } else {
-    alert(localizeText("Новая версия пока не найдена."));
+  try {
+    await registration.update();
+  } catch {
+    alert(navigator.onLine
+      ? tr("Не удалось проверить обновление. Попробуйте позже, записи на месте.", "Uuendust ei õnnestunud kontrollida. Proovi hiljem, kirjed on alles.")
+      : tr("Нет сети. Приложение работает и без неё.", "Võrku pole. Rakendus töötab ka ilma."));
+    return;
   }
+  // update() resolves while the new version is still downloading.
+  const worker = registration.installing || registration.waiting;
+  if (worker) await workerInstalled(worker);
+  if (registration.waiting) showUpdatePrompt(registration.waiting);
+  else showToast(tr("У вас последняя версия", "Sul on uusim versioon"));
 }
 
-function drawCharts() {
-  chartRefs.forEach((chart) => {
-    const { id, values, labels, type, invert, pointValues, neutral, yFormat } = chart;
-    const canvas = document.getElementById(id);
-    if (!canvas || !values.length) return;
-    const rect = canvas.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const width = Math.max(320, rect.width || canvas.clientWidth || 0);
-    const height = Number(canvas.getAttribute("height"));
-    canvas.width = width * dpr;
-    canvas.height = height * dpr;
-    const ctx = canvas.getContext("2d");
-    ctx.scale(dpr, dpr);
-    drawChart(ctx, width, height, values, labels, type, invert, pointValues, neutral, yFormat);
-    bindChartTooltip(canvas, chart);
+function workerInstalled(worker) {
+  return new Promise((resolve) => {
+    if (worker.state !== "installing") return resolve();
+    worker.addEventListener("statechange", resolve, { once: true });
   });
 }
 
-function chartGeometry(width, height, values, type) {
-  const pad = { l: 54, r: 38, t: 26, b: 36 };
-  const chartW = Math.max(80, width - pad.l - pad.r);
-  const chartH = Math.max(80, height - pad.t - pad.b);
-  const max = Math.max(...values, 1);
-  const min = type === "bar" ? 0 : Math.min(...values);
-  const range = max - min || 1;
-  return { pad, chartW, chartH, max, min, range };
-}
-
-function clampChartPoint(value, min, max) {
-  return Math.max(min, Math.min(max, value));
-}
-
-function drawChart(ctx, width, height, values, labels, type, invert = false, pointValues = null, neutral = false, yFormat = formatWeight) {
-  const { pad, chartW, chartH, max, min, range } = chartGeometry(width, height, values, type);
-  const theme = getComputedStyle(document.documentElement);
-  const copper = theme.getPropertyValue("--primary").trim() || "#c8895c";
-  const chartLine = theme.getPropertyValue("--chart-line").trim() || "#d8b18f";
-  const muted = theme.getPropertyValue("--muted").trim() || "#bba998";
-  const surface = theme.getPropertyValue("--surface").trim() || "#241a16";
-  const chartPoint = theme.getPropertyValue("--chart-point").trim() || "#f0c9a9";
-  ctx.clearRect(0, 0, width, height);
-  ctx.font = "12px system-ui";
-  ctx.strokeStyle = "rgba(230, 203, 178, 0.14)";
-  ctx.fillStyle = muted;
-  for (let i = 0; i < 5; i += 1) {
-    const y = pad.t + (chartH * i) / 4;
-    ctx.beginPath();
-    ctx.moveTo(pad.l, y);
-    ctx.lineTo(width - pad.r, y);
-    ctx.stroke();
-    ctx.fillText(localizeText(yFormat(max - (range * i) / 4)), 4, y + 4);
-  }
-  const color = neutral ? copper : chartLine;
-  if (type === "bar") {
-    const slot = chartW / values.length;
-    values.forEach((value, index) => {
-      const barH = ((value - min) / range) * chartH;
-      const x = pad.l + slot * index + slot * 0.18;
-      const y = pad.t + chartH - barH;
-      const radius = 7;
-      ctx.fillStyle = neutral ? copper : index === values.length - 1 ? chartPoint : copper;
-      roundRect(ctx, x, y, slot * 0.64, barH, radius);
-      ctx.fill();
-    });
-  } else {
-    const gradient = ctx.createLinearGradient(0, pad.t, 0, pad.t + chartH);
-    gradient.addColorStop(0, `${color}2b`);
-    gradient.addColorStop(1, `${color}00`);
-    const area = new Path2D();
-    values.forEach((value, index) => {
-      const x = clampChartPoint(pad.l + (chartW * index) / Math.max(1, values.length - 1), pad.l + 7, pad.l + chartW - 7);
-      const y = clampChartPoint(pad.t + chartH - ((value - min) / range) * chartH, pad.t + 8, pad.t + chartH - 8);
-      if (index === 0) area.moveTo(x, pad.t + chartH);
-      area.lineTo(x, y);
-      if (index === values.length - 1) area.lineTo(x, pad.t + chartH);
-    });
-    area.closePath();
-    ctx.fillStyle = gradient;
-    ctx.fill(area);
-
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 3.5;
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    values.forEach((value, index) => {
-      const x = clampChartPoint(pad.l + (chartW * index) / Math.max(1, values.length - 1), pad.l + 7, pad.l + chartW - 7);
-      const y = clampChartPoint(pad.t + chartH - ((value - min) / range) * chartH, pad.t + 8, pad.t + chartH - 8);
-      if (index === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-    values.forEach((value, index) => {
-      const x = clampChartPoint(pad.l + (chartW * index) / Math.max(1, values.length - 1), pad.l + 7, pad.l + chartW - 7);
-      const y = clampChartPoint(pad.t + chartH - ((value - min) / range) * chartH, pad.t + 8, pad.t + chartH - 8);
-      ctx.fillStyle = pointValues ? reserveColor(pointValues[index]) : index === values.length - 1 ? surface : color;
-      ctx.strokeStyle = chartPoint;
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(x, y, index === values.length - 1 ? 6.5 : 5.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    });
-  }
-  ctx.fillStyle = muted;
-  const labelStep = Math.ceil(labels.length / 4);
-  const labelItems = labels
-    .map((label, index) => {
-      if (index !== 0 && index !== labels.length - 1 && index % labelStep !== 0) return null;
-      const x = clampChartPoint(pad.l + (chartW * index) / Math.max(1, labels.length - 1), pad.l, pad.l + chartW);
-      const textWidth = ctx.measureText(label).width;
-      const left = index === 0 ? x : index === labels.length - 1 ? x - textWidth : x - textWidth / 2;
-      const right = index === 0 ? x + textWidth : index === labels.length - 1 ? x : x + textWidth / 2;
-      return { label, index, x, left, right };
-    })
-    .filter(Boolean);
-  const visibleLabels = [];
-  labelItems.forEach((item) => {
-    if (item.index === labels.length - 1) {
-      while (visibleLabels.length > 1 && item.left < visibleLabels.at(-1).right + 10) visibleLabels.pop();
-      visibleLabels.push(item);
-      return;
-    }
-    if (!visibleLabels.length || item.left >= visibleLabels.at(-1).right + 10) visibleLabels.push(item);
-  });
-  visibleLabels.forEach(({ label, index, x }) => {
-    ctx.textAlign = index === 0 ? "left" : index === labels.length - 1 ? "right" : "center";
-    ctx.fillText(label, x, height - 10);
-  });
-  ctx.textAlign = "left";
-}
-
-function roundRect(ctx, x, y, width, height, radius) {
-  const r = Math.min(radius, width / 2, Math.abs(height) / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + width, y, x + width, y + height, r);
-  ctx.arcTo(x + width, y + height, x, y + height, r);
-  ctx.arcTo(x, y + height, x, y, r);
-  ctx.arcTo(x, y, x + width, y, r);
-  ctx.closePath();
-}
-
-function bindChartTooltip(canvas, chart) {
-  canvas.onclick = (event) => {
-    const rect = canvas.getBoundingClientRect();
-    const x = event.clientX - rect.left;
-    const index = nearestChartIndex(x, rect.width, chart.values, chart.type);
-    if (index == null) return;
-    showChartTooltip(canvas, chart.details?.[index] || `${chart.labels[index]} · ${formatWeight(chart.values[index])}`);
-  };
-}
-
-function nearestChartIndex(x, width, values, type) {
-  if (!values.length) return null;
-  const { pad, chartW } = chartGeometry(width, 220, values, type);
-  if (type === "bar") {
-    const slot = chartW / values.length;
-    return Math.max(0, Math.min(values.length - 1, Math.floor((x - pad.l) / slot)));
-  }
-  const ratio = (x - pad.l) / Math.max(1, chartW);
-  return Math.max(0, Math.min(values.length - 1, Math.round(ratio * (values.length - 1))));
-}
-
-function showChartTooltip(canvas, text) {
-  chartTooltip?.remove();
-  const rect = canvas.getBoundingClientRect();
-  chartTooltip = document.createElement("div");
-  chartTooltip.className = "chart-tooltip";
-  chartTooltip.textContent = localizeText(text);
-  chartTooltip.style.left = `${Math.min(window.innerWidth - 18, Math.max(8, rect.left + 12))}px`;
-  chartTooltip.style.top = `${Math.max(8, rect.top + window.scrollY + 12)}px`;
-  document.body.append(chartTooltip);
-  window.setTimeout(() => chartTooltip?.remove(), 3200);
-}
-
-let deferredInstallPrompt = null;
 window.addEventListener("beforeinstallprompt", (event) => {
   event.preventDefault();
   deferredInstallPrompt = event;
   document.querySelector(".install-button")?.removeAttribute("hidden");
 });
-document.addEventListener("click", async (event) => {
-  if (!event.target.matches("[data-action='install']") || !deferredInstallPrompt) return;
-  deferredInstallPrompt.prompt();
-  deferredInstallPrompt = null;
-});
-window.addEventListener("resize", drawCharts);
 
-window.history.scrollRestoration = "manual";
-window.history.replaceState({ trainingLogRoute: route, scrollY: window.scrollY }, "");
 window.addEventListener("popstate", (event) => {
   const candidate = event.state?.trainingLogRoute;
   const next = candidate?.name === "exercise" && !state.exercises.some((exercise) => exercise.id === candidate.id)
     ? { name: "home" }
     : candidate?.name ? candidate : { name: "home" };
+  const dialogClosed = overlayOpen();
+  clearOverlay();
+  if (sameRoute(next, route)) {
+    if (dialogClosed) render();
+    return;
+  }
   setRoute(next, { historyMode: "none", scrollY: Number(event.state?.scrollY) || 0 });
 });
 
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", registerServiceWorker);
-}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") saveSession();
+  else serviceWorkerRegistration?.update().catch(() => {});
+  updateWakeLock();
+});
+window.addEventListener("pagehide", saveSession);
 
+window.history.scrollRestoration = "manual";
+window.history.replaceState({ trainingLogRoute: route, scrollY: 0 }, "");
+bindAppEvents(document.querySelector("#app"));
 render();
+restoreSession();
+if (recoveredBadData) alert(tr("Сохранённые данные не удалось прочитать. Их копию можно скачать в настройках.", "Salvestatud andmeid ei õnnestunud lugeda. Koopia saab alla laadida seadetest."));
+shrinkStoredImages(state).then((changed) => changed && saveState());
+
+if ("serviceWorker" in navigator && import.meta.env.PROD) window.addEventListener("load", registerServiceWorker);
 
 async function registerServiceWorker() {
-  // GitHub Pages serves static files with a short HTTP cache. Bypass it for the
-  // worker script so an installed app can discover a release as soon as it opens.
+  // The first visit is claimed by a brand-new worker; that must not reload the page.
+  let reloadOnChange = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (reloadOnChange) {
+      saveSession();
+      window.location.reload();
+    }
+    reloadOnChange = true;
+  });
   const registration = await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
   serviceWorkerRegistration = registration;
-
-  registration.update().catch(() => {});
-
-  if (registration.waiting) {
-    showUpdatePrompt(registration.waiting);
-  }
-
-  registration.addEventListener("updatefound", () => {
+  if (registration.waiting) showUpdatePrompt(registration.waiting);
+  registration.addEventListener("updatefound", async () => {
     const worker = registration.installing;
-    if (!worker) return;
-    worker.addEventListener("statechange", () => {
-      if (worker.state === "installed" && navigator.serviceWorker.controller) {
-        showUpdatePrompt(worker);
-      }
-    });
+    if (!worker || !navigator.serviceWorker.controller) return;
+    await workerInstalled(worker);
+    if (worker.state === "installed") showUpdatePrompt(worker);
   });
-
-  let refreshing = false;
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (refreshing) return;
-    refreshing = true;
-    window.location.reload();
-  });
-
-  setInterval(() => registration.update(), 60_000);
+  window.setInterval(() => registration.update().catch(() => {}), 30 * 60_000);
 }
 
 function showUpdatePrompt(worker) {
   waitingServiceWorker = worker;
-  let prompt = document.querySelector(".update-prompt");
-  if (!prompt) {
-    prompt = document.createElement("div");
-    prompt.className = "update-prompt";
-    prompt.innerHTML = `
-      <span>Доступна новая версия</span>
-      <button type="button">Обновить</button>
-    `;
-    localizeUi(prompt);
-    document.body.append(prompt);
-    prompt.querySelector("button").addEventListener("click", () => {
-      waitingServiceWorker?.postMessage({ type: "SKIP_WAITING" });
-    });
-  }
-  prompt.hidden = false;
+  if (document.querySelector(".update-prompt")) return;
+  const prompt = document.createElement("div");
+  prompt.className = "update-prompt";
+  prompt.innerHTML = `<span>Доступна новая версия</span><button type="button">Обновить</button>`;
+  localizeUi(prompt);
+  prompt.querySelector("button").addEventListener("click", () => waitingServiceWorker.postMessage({ type: "SKIP_WAITING" }));
+  document.body.append(prompt);
 }

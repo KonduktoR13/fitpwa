@@ -2,6 +2,7 @@
   "name": "Strength Log",
   "short_name": "Strength",
   "description": "A fast, local-first strength workout log and set coach",
+  "lang": "ru",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

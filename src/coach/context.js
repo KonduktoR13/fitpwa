@@ -24,10 +24,23 @@ function localDayKey(timestamp) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-export function exerciseCoachDefaults(exercise) {
+// Weight stacks rarely follow the default step. When the step was never changed
+// and the logged loads contradict it, use the spacing of those loads instead.
+function inferredIncrement(exercise, sets) {
+  const fallback = defaultWeightIncrement(exercise?.equipmentType, exercise?.dumbbellCount);
+  const stored = Math.max(0.25, Number(exercise?.weightIncrement) || fallback);
+  if (stored !== fallback || !["cable", "machine", "other"].includes(exercise?.equipmentType)) return stored;
+  const loads = [...new Set(sets.map((set) => Math.round(Number(set.weight) * 100)).filter((load) => load > 0))].sort((a, b) => a - b);
+  if (loads.length < 3) return stored;
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  const spacing = loads.slice(1).reduce((step, load) => gcd(step, load - loads[0]), 0) / 100;
+  return spacing >= 1 && spacing % stored !== 0 ? spacing : stored;
+}
+
+export function exerciseCoachDefaults(exercise, sets = []) {
   const repMin = Math.max(1, Math.round(Number(exercise?.coachRepMin) || DEFAULT_COACH_CONFIG.repMin));
   return {
-    increment: Math.max(0.25, Number(exercise?.weightIncrement) || defaultWeightIncrement(exercise?.equipmentType, exercise?.dumbbellCount)),
+    increment: inferredIncrement(exercise, sets),
     repMin,
     repMax: Math.max(repMin, Math.round(Number(exercise?.coachRepMax) || DEFAULT_COACH_CONFIG.repMax)),
     targetRir: DEFAULT_COACH_CONFIG.targetRir
@@ -56,7 +69,7 @@ export function buildCoachContext(state, exerciseId, now = Date.now(), draftWeig
   const historicalSessions = [...grouped.entries()]
     .filter(([key]) => key !== today)
     .map(([, sets]) => ({ date: sets[0]?.createdAt || 0, sets }));
-  const defaults = exerciseCoachDefaults(exercise);
+  const defaults = exerciseCoachDefaults(exercise, (state.sets || []).filter((set) => set.exerciseId === exerciseId));
   return {
     supported: true,
     exercise,
