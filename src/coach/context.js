@@ -16,7 +16,7 @@ export function defaultWeightIncrement(equipmentType, dumbbellCount = 2) {
 }
 
 export function coachSupported(exercise) {
-  return Boolean(exercise) && !["cardio", "bodyweight"].includes(exercise.equipmentType) && exercise.category !== "cardio";
+  return Boolean(exercise) && exercise.equipmentType !== "cardio" && exercise.category !== "cardio";
 }
 
 function localDayKey(timestamp) {
@@ -35,6 +35,17 @@ function inferredIncrement(exercise, sets) {
   const gcd = (a, b) => (b ? gcd(b, a % b) : a);
   const spacing = loads.slice(1).reduce((step, load) => gcd(step, load - loads[0]), 0) / 100;
   return spacing >= 1 && spacing % stored !== 0 ? spacing : stored;
+}
+
+// A goal is only a named repetition range, so nothing extra has to be stored.
+export const COACH_GOALS = Object.freeze({
+  strength: { repMin: 4, repMax: 6 },
+  muscle: { repMin: 8, repMax: 12 },
+  endurance: { repMin: 15, repMax: 20 }
+});
+
+export function coachGoal(repMin, repMax) {
+  return Object.keys(COACH_GOALS).find((key) => COACH_GOALS[key].repMin === repMin && COACH_GOALS[key].repMax === repMax) || "custom";
 }
 
 export function exerciseCoachDefaults(exercise, sets = []) {
@@ -72,11 +83,13 @@ export function buildCoachContext(state, exerciseId, now = Date.now(), draftWeig
   const defaults = exerciseCoachDefaults(exercise, (state.sets || []).filter((set) => set.exerciseId === exerciseId));
   return {
     supported: true,
+    bodyweight: exercise.equipmentType === "bodyweight",
     exercise,
     historicalSessions,
     currentSets,
     draftWeight: Number(draftWeight) || null,
     increment: defaults.increment,
+    minWeight: ["barbell", "smith"].includes(exercise.equipmentType) ? Number(exercise.barWeight) || 0 : 0,
     config: {
       repMin: defaults.repMin,
       repMax: defaults.repMax,

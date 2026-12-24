@@ -120,3 +120,38 @@ The engine does not know the user’s program, goal priority, planned set count,
 - After a gap over 42 days the first recommendation is at least 10% (and at least one increment) lighter. This is a cautious engineering heuristic; gaps of 22–42 days still hold the weight.
 - `warmupPlan`: empty bar where one exists, then about 50/70/85% of the working weight, rounded down to loadable steps. It is a convenience ramp and never affects recommendations.
 - Records and session verdicts live in `src/insights.js`, separate from the recommendation engine.
+
+## v3: feasible targets, layoffs, plateaus
+
+This section replaces the earlier rules wherever they differ.
+
+**Why.** Replaying the real log showed that v2 often asked for more repetitions at 2 RIR than the previous set had proved possible, that ordinary fatigue in later sets could block a weight increase forever, and that a long break was forgotten after the first set.
+
+**Next-set target.** `capacity = reps + min(RIR, 4)`. Expected repetitions are the capacity converted to the proposed load with the Epley relation, minus the usual loss between sets, minus the target RIR. The usual loss is the mean of the person's own same-load set pairs (at least four, pairs under 60 s apart ignored, bounded to 0.5–2.5), otherwise 1. If the target falls below the range, 1 RIR is allowed for one missing repetition; otherwise the load drops, normally by no more than 15%. With a step above 8% of the load, fewer repetitions are preferred to a large drop.
+
+**Progression.** An increase needs two of the last three sessions whose *first* set at the working weight reached the top of the range with about 2 RIR, while the typical set stayed inside the range. If the next step would fall below the range, repetitions are added first.
+
+**Today versus usual.** The first set is compared with the median first set of the last three sessions. Below 93% the target is recalculated strictly; above 105% it is only mentioned.
+
+**Layoff.** Strength is largely kept for about four weeks and declines faster afterwards ([review of Bosquet et al. 2013](https://www.strongerbyscience.com/detraining/)). After a 10-week break, trainees regained the previous level in about five weeks ([Halonen et al., 2024](https://pubmed.ncbi.nlm.nih.gov/39364857/)). Protection against muscle damage also fades ([repeated bout study](https://pubmed.ncbi.nlm.nih.gov/16293902/)). There is no reliable estimate for individual loss after 3–6 months, so these are cautious engineering steps:
+
+| Break | First load | Reserve | Working sets |
+| --- | --- | --- | --- |
+| 22–42 days | unchanged, no increase | 2 | usual |
+| 43–84 days | 90% | 3–4 | 2 |
+| 85–182 days | 80% | 3–4 | 2 |
+| over 182 days | 70% | 3–4 | 2 |
+
+Loads are rounded down to a loadable step and never go below the empty bar. No same-day increase is offered on the return day. Afterwards each session completed in range with at least 2 RIR closes up to half of the remaining distance to the old weight.
+
+**Plateau.** Four sessions at one load without a better first set lead to one lighter, higher-repetition session and then the old weight. Load and repetition progression both work ([Plotkin et al., 2022](https://pubmed.ncbi.nlm.nih.gov/36199287/)); the four-session threshold is a heuristic.
+
+**Volume.** Reaching the usual set count is mentioned as a neutral fact. Finishing is suggested at two sets above usual and at least six, because returns per session diminish ([Remmert et al., preprint](https://sportrxiv.org/index.php/server/preprint/view/537)).
+
+**Rest.** The sheet compares elapsed time with the personal median (gaps of 45–600 s, at least three), with a floor of 180/90/60 s for ranges ending at 6/12/more repetitions. Resting over 60 s may help slightly, with no clear benefit above 90 s for muscle size ([Singer et al., 2024](https://pubmed.ncbi.nlm.nih.gov/39205815/)). The strength floor is a convention.
+
+**Bodyweight.** Progress is by repetitions, then added load. A nominal 70 kg only scales the effect of added load; it is not the user's weight. Assisted variants are not represented.
+
+**Goals.** Strength 4–6, muscle 8–12 and endurance 15–20 are presets for the existing range fields. The data format is unchanged.
+
+**Replay check.** On the August 2026 log, over 24 held sets, mean absolute error of the target fell from 1.13 to 0.83 repetitions and bias from −1.13 to −0.25. Targets impossible at the stated reserve fell from 5 of 28 to 0 of 31. The rules were designed with this log in view, and it covers one person and mostly two exercises, so this is a sanity check, not validation.

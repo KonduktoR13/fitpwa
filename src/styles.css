@@ -3081,6 +3081,10 @@ h1 {
   padding: 12px;
 }
 
+.coach-form-fields > .wide {
+  grid-column: 1 / -1;
+}
+
 .coach-form-fields legend {
   padding-inline: 5px;
   color: var(--text);

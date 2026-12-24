@@ -91,7 +91,7 @@ test("coach aims for one more repetition and starts lighter after a layoff", () 
   const normal = recommendNextSet({ ...base, historicalSessions: session(5) });
   assert.deepEqual([normal.action, normal.weight, normal.targetReps], ["hold", 60, 11]);
   const layoff = recommendNextSet({ ...base, historicalSessions: session(120) });
-  assert.deepEqual([layoff.action, layoff.weight, layoff.targetReps], ["decrease", 52.5, 10]);
+  assert.deepEqual([layoff.action, layoff.weight, layoff.targetReps], ["decrease", 47.5, 9]);
 });
 
 test("warm-up plan is loadable, rising and below the working weight", () => {

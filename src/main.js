@@ -1,11 +1,11 @@
 import "./styles.css";
 import "./ui.css";
 import { estonianPhrases } from "./i18n.js";
-import { recommendNextSet, warmupPlan } from "./coach/engine.js";
-import { buildCoachContext, coachSupported, defaultWeightIncrement, exerciseCoachDefaults } from "./coach/context.js";
+import { recommendNextSet, restAdvice, warmupPlan } from "./coach/engine.js";
+import { buildCoachContext, COACH_GOALS, coachGoal, coachSupported, defaultWeightIncrement, exerciseCoachDefaults } from "./coach/context.js";
 import { formatCoachRecommendation } from "./coach/messages.js";
 import { DATA_VERSION, exerciseDumbbellCount, isRowingExercise, migrateState, readBackup, reserveValue, uid } from "./data.js";
-import { assessSession, assessSet, dayKey, daysSince, estimatedE1rm, nextMilestone, recordSetIds, validE1rmSet, weeklyActivity } from "./insights.js";
+import { assessSession, assessSet, dayKey, daysSince, estimatedE1rm, nextMilestone, recordSetIds, recordTarget, validE1rmSet, weeklyActivity } from "./insights.js";
 
 const STORAGE_KEY = "training-log-pwa-state-v1";
 const LANGUAGE_KEY = "training-log-pwa-language";
@@ -886,6 +886,12 @@ function renderExerciseForm(exercise = null) {
         ${showCoachSettings ? `
           <fieldset class="wide coach-form-fields">
             <legend>Настройки тренера</legend>
+            <label class="wide">${tr("Цель", "Eesmärk")}<select data-coach-goal>${[
+              ["strength", tr("Сила · 4–6 повторений", "Jõud · 4–6 kordust")],
+              ["muscle", tr("Мышечная масса · 8–12", "Lihasmass · 8–12")],
+              ["endurance", tr("Выносливость · 15–20", "Vastupidavus · 15–20")],
+              ["custom", tr("Свой диапазон", "Oma vahemik")]
+            ].map(([key, text]) => `<option value="${key}" ${coachGoal(coachDefaults.repMin, coachDefaults.repMax) === key ? "selected" : ""}>${text}</option>`).join("")}</select></label>
             <label><span class="weight-increment-label">${pairedDumbbells ? "Минимальный шаг общего веса, кг" : "Минимальный шаг веса, кг"}</span><input name="weightIncrement" type="number" inputmode="decimal" min="0.25" step="0.25" required value="${coachDefaults.increment}" /></label>
             <label>Нижняя граница повторений<input name="coachRepMin" type="number" inputmode="numeric" min="1" max="99" required value="${coachDefaults.repMin}" /></label>
             <label>Верхняя граница повторений<input name="coachRepMax" type="number" inputmode="numeric" min="1" max="100" required value="${coachDefaults.repMax}" /></label>
@@ -1289,8 +1295,13 @@ function renderCoachSheet() {
     : recommendation.targetRir;
   const canApply = recommendation.weight != null && recommendation.reps != null;
   const last = coachContext.historicalSessions.at(-1);
+  const bodyweight = coachContext.bodyweight;
+  const setText = (weight, reps) => bodyweight && !weight ? `${reps} ${view.copy.repsOnly}` : `${formatLoad(weight)} × ${reps}`;
+  const rest = canApply ? restAdvice(coachContext) : null;
+  const recordReps = canApply && ["hold", "increase"].includes(recommendation.action) && !recommendation.reasonCodes.some((code) => ["return_day", "layoff_return"].includes(code))
+    ? recordTarget(recommendation.weight, recommendation.targetReps, setsForExercise(exercise.id)) : null;
   const started = todayStrengthSets(exercise.id).length > 0;
-  const warmups = canApply && !started
+  const warmups = canApply && !started && !bodyweight
     ? warmupPlan(recommendation.weight, coachContext.increment, ["barbell", "smith"].includes(exercise.equipmentType) ? exercise.barWeight : 0)
     : [];
   const hint = canApply ? strengthWeightHint(exercise, recommendation.weight) : "";
@@ -1304,12 +1315,14 @@ function renderCoachSheet() {
         ${canApply ? `
           <div class="coach-goal">
             <small>${view.copy.goal}</small>
-            <strong>${formatLoad(recommendation.weight)} <i>кг</i> × ${recommendation.targetReps}</strong>
+            <strong>${bodyweight && !recommendation.weight ? `${recommendation.targetReps} <i>${view.copy.repsOnly}</i>` : `${bodyweight ? "+" : ""}${formatLoad(recommendation.weight)} <i>кг</i> × ${recommendation.targetReps}`}</strong>
             <span>${range ? `${view.copy.range} ${range} · ` : ""}RIR ${rir}</span>
             ${hint ? `<em>${hint}</em>` : ""}
+            ${recordReps ? `<em class="coach-record">★ ${view.copy.record(setText(recommendation.weight, recordReps))}</em>` : ""}
           </div>` : ""}
+        ${rest ? `<p class="coach-rest">${view.copy.rest(formatDuration(rest.elapsed), formatDuration(rest.target), rest.personal)}</p>` : ""}
         <p class="coach-explanation">${view.explanation}</p>
-        ${last ? `<div class="coach-facts"><span>${view.copy.last} · ${relativeDay(last.date)}</span><p>${last.sets.map((set) => `<b>${formatLoad(set.weight)} × ${set.reps}<small>RIR ${set.rir}</small></b>`).join("")}</p></div>` : ""}
+        ${last ? `<div class="coach-facts"><span>${view.copy.last} · ${relativeDay(last.date)}</span><p>${last.sets.map((set) => `<b>${setText(set.weight, set.reps)}<small>RIR ${set.rir}</small></b>`).join("")}</p></div>` : ""}
         ${warmups.length ? `<div class="coach-facts"><span>${view.copy.warmup}</span><p>${warmups.map((set) => `<button type="button" data-action="apply-set-chip" data-weight="${set.weight}" data-reps="${set.reps}" data-warmup="true">${formatLoad(set.weight)} × ${set.reps}</button>`).join("")}</p></div>` : ""}
         ${!canApply && recommendation.action === "insufficient_data" ? `<p class="muted">${view.copy.noApply}</p>` : ""}
         ${recommendation.action === "finish" ? `<p class="muted">${view.copy.finishHint}</p>` : ""}
@@ -1323,7 +1336,7 @@ function renderCoachSheet() {
 }
 
 function applyCoachRecommendation() {
-  if (!coachRecommendation?.weight || !coachRecommendation.reps) return;
+  if (coachRecommendation?.weight == null || !coachRecommendation.reps) return;
   // RIR stays empty: it must describe the set that was really done.
   draftSet = {
     weight: String(coachRecommendation.weight),
@@ -2105,6 +2118,13 @@ function bindAppEvents(app) {
   app.addEventListener("change", ({ target }) => {
     const form = target.closest("[data-form='exercise']");
     if (form && (target.name === "equipmentType" || target.name === "dumbbellCount")) updateExerciseForm(form);
+    if (form && target.matches("[data-coach-goal]") && COACH_GOALS[target.value]) {
+      form.elements.coachRepMin.value = COACH_GOALS[target.value].repMin;
+      form.elements.coachRepMax.value = COACH_GOALS[target.value].repMax;
+    }
+    if (form && ["coachRepMin", "coachRepMax"].includes(target.name)) {
+      form.querySelector("[data-coach-goal]").value = coachGoal(Number(form.elements.coachRepMin.value), Number(form.elements.coachRepMax.value));
+    }
     if (target.matches("[data-image-input]")) {
       target.closest(".file-picker").querySelector(".file-picker-text").textContent = target.files?.[0]?.name || localizeText("Выбрать файл");
     }

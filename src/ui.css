@@ -233,6 +233,8 @@ button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 .coach-goal strong { font-size: 2.5rem; line-height: 1.05; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .coach-goal i { font-size: 1.1rem; font-style: normal; letter-spacing: 0; color: var(--muted); }
 .coach-goal span, .coach-goal em { color: var(--muted); font-size: 0.86rem; font-style: normal; }
+.coach-goal .coach-record { color: var(--gold); font-weight: 700; }
+.coach-rest { padding: 10px 14px; border-radius: 12px; background: rgb(255 240 226 / 0.06); font-size: 0.88rem; }
 .coach-sheet { display: grid; gap: 14px; }
 .coach-sheet > * { margin: 0 !important; }
 .coach-facts > span { color: var(--muted); font-size: 0.78rem; font-weight: 700; }

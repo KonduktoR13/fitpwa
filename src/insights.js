@@ -71,6 +71,16 @@ export function assessSet(set, exerciseSets) {
   return { kind: change > EPSILON ? "better" : change < -EPSILON ? "below" : "equal", metric: "weight", delta };
 }
 
+// The fewest repetitions that make the next set a weight or repetition record,
+// if that is at most one above the advised number.
+export function recordTarget(weight, reps, exerciseSets, now = Date.now()) {
+  for (const candidate of [reps, reps + 1]) {
+    const result = assessSet({ id: "", type: "strength", weight, reps: candidate, reserve: 10, createdAt: now }, exerciseSets);
+    if (result?.kind === "record") return candidate;
+  }
+  return null;
+}
+
 export function recordSetIds(sets) {
   const byExercise = new Map();
   sets.forEach((set) => {
