@@ -22,6 +22,7 @@ const COPY = {
       long_gap_hold: (s) => `Перерыв ${s.gapDays} дн. Сначала повторите знакомый вес.`,
       layoff_return: (s) => `Перерыв ${s.gapDays} дн. До него было ${s.set}. Начните заметно легче, даже если кажется, что можете больше: мышцы отвыкли от нагрузки.`,
       layoff_volume: (s) => `Сегодня хватит двух рабочих подходов. Если пойдёт легко, в следующий раз вес вырастет быстрее обычного.`,
+      exercise_break: (s) => `Этого упражнения не было ${s.gapDays} дн., до этого было ${s.set}. Мышцы вы всё это время тренировали, но к движению надо привыкнуть заново, поэтому немного легче.`,
       rebuild_after_layoff: (s) => `После перерыва ${s.set} прошло с запасом. Возвращаемся к прежним ${s.previousPeak} кг быстрее обычного: утраченная сила восстанавливается быстрее, чем набиралась.`,
       plateau_variation: (s) => `${s.plateauSessions} тренировки без роста на ${s.weight} кг. Попробуйте сегодня легче и на больше повторений, а потом вернитесь к прежнему весу.`,
       plateau_return: "Лёгкая тренировка сделана. Возвращаемся к прежнему весу.",
@@ -45,6 +46,7 @@ const COPY = {
       next_set_math: (s) => `По последнему подходу у вас было около ${s.capacity} повторений до отказа. Цель учитывает усталость и запас.`,
       fewer_reps_math: (s) => `У вас было около ${s.capacity} повторений до отказа. Более лёгкого подходящего веса нет, поэтому лучше сделать меньше повторений.`,
       lighter_math: "С этим весом цель с запасом уже не выполнить, поэтому немного легче.",
+      final_set_closer: "Это ваш обычный последний подход: можно подойти ближе к отказу и оставить один повтор. Для роста мышц это полезно, если техника не ломается.",
       usual_volume_done: (s) => `Обычный объём сделан (${s.setsDone} подх.), дальше по желанию.`
     },
     confidence: { low: "Низкая", medium: "Средняя", high: "Высокая" },
@@ -88,6 +90,7 @@ const COPY = {
       long_gap_hold: (s) => `Paus ${s.gapDays} päeva. Korda kõigepealt tuttavat raskust.`,
       layoff_return: (s) => `Paus ${s.gapDays} päeva. Enne seda oli ${s.set}. Alusta tunduvalt kergemalt, isegi kui tundub, et suudad rohkem: lihased on koormusest võõrdunud.`,
       layoff_volume: (s) => `Täna piisab kahest tööseeriast. Kui läheb kergelt, tõuseb raskus järgmisel korral tavalisest kiiremini.`,
+      exercise_break: (s) => `Seda harjutust pole olnud ${s.gapDays} päeva, enne seda oli ${s.set}. Lihaseid oled vahepeal treeninud, kuid liigutusega tuleb uuesti harjuda, seega veidi kergemalt.`,
       rebuild_after_layoff: (s) => `Pärast pausi läks ${s.set} varuga. Liigume tagasi ${s.previousPeak} kg juurde tavalisest kiiremini: kaotatud jõud taastub kiiremini, kui see algselt kogunes.`,
       plateau_variation: (s) => `${s.plateauSessions} treeningut ilma kasvuta raskusega ${s.weight} kg. Proovi täna kergemalt ja rohkemate kordustega, seejärel naase endise raskuse juurde.`,
       plateau_return: "Kergem treening on tehtud. Naaseme endise raskuse juurde.",
@@ -111,6 +114,7 @@ const COPY = {
       next_set_math: (s) => `Viimase seeria järgi oli sul umbes ${s.capacity} kordust suutlikkuse piirini. Siht arvestab väsimust ja varu.`,
       fewer_reps_math: (s) => `Sul oli umbes ${s.capacity} kordust suutlikkuse piirini. Sobivat kergemat raskust pole, seega tee vähem kordusi.`,
       lighter_math: "Selle raskusega ei saa sihti enam varuga täita, seega veidi kergemalt.",
+      final_set_closer: "See on sinu tavaline viimane seeria: võid minna suutlikkuse piirile lähemale ja jätta ühe korduse varuks. Lihaskasvule tuleb see kasuks, kui tehnika püsib.",
       usual_volume_done: (s) => `Tavaline maht on tehtud (seeriaid: ${s.setsDone}), edasi soovi järgi.`
     },
     confidence: { low: "Madal", medium: "Keskmine", high: "Kõrge" },

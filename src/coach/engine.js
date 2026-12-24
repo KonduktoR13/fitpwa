@@ -16,6 +16,7 @@ export const DEFAULT_COACH_CONFIG = Object.freeze({
   layoffDays: 42,
   returnSets: 2,
   returnRir: 3,
+  finalSetRir: 1,
   plateauSessions: 4,
   defaultSetLoss: 1,
   maxDrop: 0.15,
@@ -59,8 +60,30 @@ function capacity(set) {
 }
 
 // The same strength expressed as repetitions to failure at another load.
-function capacityAt(reps, load, otherLoad) {
-  return 30 * ((load * (1 + reps / 30)) / otherLoad - 1);
+// A curve of 30 is the Epley relation.
+function capacityAt(reps, load, otherLoad, curve = 30) {
+  return curve * ((load * (1 + reps / curve)) / otherLoad - 1);
+}
+
+// How many repetitions a change of load really costs this person in this
+// exercise. Neighbouring sets of one workout at different loads are fitted, and
+// the pull towards 30 keeps a few noisy pairs from moving the result far.
+export function personalCurve(sessions, currentSets = [], loss = DEFAULT_COACH_CONFIG.defaultSetLoss) {
+  let pairs = 0;
+  let weight = 0;
+  let sum = 0;
+  const usable = (set) => Number(set.rir) <= 4 && capacity(set) <= 20;
+  [...sessions.map((session) => session.sets), currentSets].forEach((sets) => sets.slice(1).forEach((set, index) => {
+    const previous = sets[index];
+    const ratio = Number(previous.weight) / Number(set.weight);
+    const rest = (Number(set.createdAt) - Number(previous.createdAt)) / 1000;
+    if (ratio === 1 || Math.abs(ratio - 1) > 0.3 || !usable(set) || !usable(previous) || (rest > 0 && rest < 60)) return;
+    pairs += 1;
+    weight += (ratio - 1) ** 2;
+    sum += (ratio - 1) * (capacity(set) + loss - capacity(previous) * ratio);
+  }));
+  if (pairs < 3) return 30;
+  return clamp((30 * 0.12 + sum) / (0.12 + weight), 20, 50);
 }
 
 function primaryWeight(sets) {
@@ -154,7 +177,7 @@ function layoffShare(days) {
 // range. Falls back to fewer repetitions when the equipment has no such load.
 function fitLoad({ reps, weight, loss, rir, strict, model }) {
   const { base, increment, config, minWeight } = model;
-  const expected = (candidate) => Math.round(capacityAt(reps, weight + base, candidate + base) - loss - rir);
+  const expected = (candidate) => Math.round(capacityAt(reps, weight + base, candidate + base, model.curve) - loss - rir);
   const here = expected(weight);
   if (here >= config.repMin) return { weight, reps: here, rir };
   if (!strict && here === config.repMin - 1) return { weight, reps: config.repMin, rir: rir - 1 };
@@ -178,7 +201,7 @@ function isPlateau(sessions, config) {
   return best(recent.slice(2)) <= best(recent.slice(0, 2));
 }
 
-function startingRecommendation({ all, sessions, before, draftWeight, model, confidence, now, conflicting }) {
+function startingRecommendation({ all, sessions, before, draftWeight, model, confidence, now, conflicting, muscleActive }) {
   const { base, increment, config, repCeiling, minWeight } = model;
   const range = { min: config.repMin, max: config.repMax };
   if (!all.length) {
@@ -202,24 +225,26 @@ function startingRecommendation({ all, sessions, before, draftWeight, model, con
   const signals = { lastWeight: anchor, lastReps: Number(opener.reps), lastRir: Number(opener.rir), gapDays: Math.floor(gapDays) };
 
   if (gapDays > config.layoffDays) {
-    const share = layoffShare(gapDays);
+    // Other exercises kept the muscle trained: only this movement is unfamiliar.
+    const share = muscleActive ? 0.9 : layoffShare(gapDays);
+    const rir = muscleActive ? config.targetRir : config.returnRir;
     const steps = Math.max(1, Math.ceil(((anchor + base) * (1 - share)) / increment - 1e-9));
     const weight = Math.max(Math.min(anchor, minWeight), anchor - steps * increment);
     const middle = Math.round((config.repMin + config.repMax) / 2);
-    const expected = Math.round(capacityAt(openerCapacity, (anchor + base) * share, weight + base) - config.returnRir);
+    const expected = Math.round(capacityAt(openerCapacity, (anchor + base) * share, weight + base, model.curve) - rir);
     const target = clamp(expected, Math.min(middle, Math.max(3, Math.round(Number(opener.reps) / 2))), middle);
     return result(weight < anchor ? COACH_ACTIONS.DECREASE : COACH_ACTIONS.HOLD, confidence, {
       weight,
       reps: around(target, 1, config.repMax),
       targetReps: target,
-      targetRir: { min: config.returnRir, max: config.returnRir + 1 },
-      reasonCodes: ["layoff_return", "layoff_volume"],
+      targetRir: { min: rir, max: rir + 1 },
+      reasonCodes: muscleActive ? ["exercise_break"] : ["layoff_return", "layoff_volume"],
       signals
     });
   }
 
   const longGap = gapDays > config.longGapDays;
-  const targetAt = (weight) => Math.round(capacityAt(openerCapacity, anchor + base, weight + base) - config.targetRir);
+  const targetAt = (weight) => Math.round(capacityAt(openerCapacity, anchor + base, weight + base, model.curve) - config.targetRir);
 
   // Strength returns faster than it was first built, so the climb back is
   // quicker than normal progression but still has to be earned each time.
@@ -352,12 +377,16 @@ export function recommendNextSet(input) {
   const sessions = all.slice(start).slice(-config.historyLimit);
   const recent = all.slice(-config.historyLimit);
   const currentSets = (input.currentSets || []).filter((set) => validSet(set, base));
+  const loss = setLoss(recent, currentSets, config);
+  // The curve belongs to the exercise, so workouts before a break count too.
+  // Added load on top of an unknown body mass is too vague to learn from.
+  model.curve = base ? 30 : personalCurve(all, currentSets, loss);
   const conflicting = sessions.slice(-3).some((session) => session.supportsIncrease) && sessions.slice(-3).some((session) => session.tooHeavy);
   const outlierRir = currentSets.some((set) => Number(set.rir) >= 6 && Number(set.reps) < config.repMax - 1);
   const confidence = confidenceFor(recent, currentSets, now, { conflicting, outlierRir });
 
   if (!currentSets.length) {
-    return startingRecommendation({ all, sessions, before, draftWeight: input.draftWeight, model, confidence, now, conflicting });
+    return startingRecommendation({ all, sessions, before, draftWeight: input.draftWeight, model, confidence, now, conflicting, muscleActive: Boolean(input.muscleActive) });
   }
 
   const performance = (set) => coachPerformance(set, base);
@@ -371,9 +400,8 @@ export function recommendNextSet(input) {
     Math.max(...currentSets.filter((set) => Number(set.weight) === latestWeight).map(performance));
   const typicalSetCount = median(recent.map((session) => session.sets.length));
   const atTypicalVolume = typicalSetCount != null && currentSets.length >= typicalSetCount;
-  const loss = setLoss(recent, currentSets, config);
   const lastDate = all.at(-1)?.date;
-  const returning = lastDate > 0 && now - lastDate > config.layoffDays * DAY_MS;
+  const returning = !input.muscleActive && lastDate > 0 && now - lastDate > config.layoffDays * DAY_MS;
   const usual = sessions.length >= 2 && !returning
     ? median(sessions.slice(-3).map((session) => performance(session.sets[0]))) : null;
   const versusUsual = usual ? performance(currentSets[0]) / usual : null;
@@ -413,7 +441,7 @@ export function recommendNextSet(input) {
   const highRepOnly = Number(latest.reps) + latestRir > config.repMax + 4 && sessions.length < 3;
   if (!base && !returning && currentSets.length <= 2 && !alreadyIncreasedToday && clearlyEasy && !highRepOnly && confidence.level !== "low" && !outlierRir) {
     const heavier = latestWeight + increment;
-    const target = Math.round(capacityAt(latestCapacity, latestWeight, heavier) - loss - config.targetRir);
+    const target = Math.round(capacityAt(latestCapacity, latestWeight, heavier, model.curve) - loss - config.targetRir);
     if (target >= config.repMin) {
       const reps = Math.min(target, config.repMax);
       return result(COACH_ACTIONS.INCREASE, confidence, {
@@ -429,7 +457,12 @@ export function recommendNextSet(input) {
 
   const belowUsual = currentSets.length === 1 && versusUsual != null && versusUsual < 0.93;
   const aboveUsual = currentSets.length === 1 && versusUsual != null && versusUsual > 1.05;
-  const rir = returning ? config.returnRir : config.targetRir;
+  // Growth improves closer to failure while strength does not, so only the last
+  // usual set of a hypertrophy or endurance range goes one repetition further.
+  const finalSet = sessions.length >= 2 && !returning && !belowUsual && config.repMax > 6 && config.targetRir > config.finalSetRir &&
+    currentSets.length >= 1 && currentSets.length + 1 === Math.round(typicalSetCount) && latestRir >= 1 &&
+    now - lastDate <= config.longGapDays * DAY_MS;
+  const rir = returning ? config.returnRir : finalSet ? config.finalSetRir : config.targetRir;
   const fit = fitLoad({
     reps: latestCapacity,
     weight: latestWeight,
@@ -453,6 +486,7 @@ export function recommendNextSet(input) {
   }
   if (restBefore >= 10 && restBefore < 60 && latestCapacity < capacity(previous)) reasonCodes.push("short_rest");
   reasonCodes.push(lighter ? "lighter_math" : fit.fewerReps ? "fewer_reps_math" : "next_set_math");
+  if (finalSet && fit.rir === config.finalSetRir && !lighter) reasonCodes.push("final_set_closer");
   if (atTypicalVolume && sessions.length >= 2) reasonCodes.push("usual_volume_done");
   return result(action, confidence, {
     weight: fit.weight,

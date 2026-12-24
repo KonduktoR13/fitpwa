@@ -155,3 +155,17 @@ Loads are rounded down to a loadable step and never go below the empty bar. No s
 **Goals.** Strength 4–6, muscle 8–12 and endurance 15–20 are presets for the existing range fields. The data format is unchanged.
 
 **Replay check.** On the August 2026 log, over 24 held sets, mean absolute error of the target fell from 1.13 to 0.83 repetitions and bias from −1.13 to −0.25. Targets impossible at the stated reserve fell from 5 of 28 to 0 of 31. The rules were designed with this log in view, and it covers one person and mostly two exercises, so this is a sanity check, not validation.
+
+## v3.1: goal-specific effort, personal load curve, muscles
+
+The user asked for a check against newer sources. Only abstracts and summaries were read, not every full paper or book.
+
+**Final set.** Estimated proximity to failure relates to muscle growth but hardly to strength ([Robinson et al., 2024](https://pubmed.ncbi.nlm.nih.gov/38970765/); the authors call the analysis exploratory). The last usual set is therefore aimed at 1 RIR when the range ends above 6 repetitions. Other sets stay at 2: training to failure is not needed for average healthy adults ([ACSM, 2026](https://acsm.org/resistance-training-guidelines-update-2026/)). It is skipped after a gap over 21 days, on a weaker day, after a set at 0 RIR, and with fewer than two sessions.
+
+**Personal load curve.** Repetitions at a given share of the maximum differ between exercises ([Nuzzo et al., 2024](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC10933212/)). The Epley constant 30 is replaced by a ridge estimate from neighbouring same-workout sets at different loads, corrected for the usual set loss, with prior weight 0.12, at least three pairs and bounds 20-50. In a simulation with 1-1.5 repetitions of noise and a 12% load change, mean error fell from 1.1-1.9 to about 0.4-1.1 repetitions with 8-20 pairs when the true constant was 22 or 44, and rose by at most about 0.33 when it was exactly 30. The August log has no usable pairs, so this is not yet checked on real data.
+
+**Muscles.** `src/muscles.js` guesses the main and assisting muscles from the exercise name; an optional `muscle` field on an exercise overrides the main one. Older versions ignore that field, so DATA_VERSION stays 9. Progress shows working sets per muscle for seven days, assisting muscles counted as 0.5, the quantification with the strongest evidence in [Pelland et al., 2026](https://link.springer.com/article/10.1007/s40279-025-02344-w). It is a fact, not a plan.
+
+**Exercise break.** If the main muscle was trained by other exercises on at least four days of the last 42, a long gap in one exercise is treated as an unfamiliar movement: 90% load, 2-3 RIR, no two-set limit. The threshold is a heuristic.
+
+**Prefilled numbers.** After a layoff the form used to offer the old working weight unless the coach was opened. It now starts from the reduced load and says why.

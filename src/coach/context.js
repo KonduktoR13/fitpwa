@@ -1,4 +1,5 @@
 import { DEFAULT_COACH_CONFIG } from "./engine.js";
+import { muscleKeptTraining } from "../muscles.js";
 
 const EQUIPMENT_INCREMENTS = Object.freeze({
   barbell: 2.5,
@@ -86,6 +87,7 @@ export function buildCoachContext(state, exerciseId, now = Date.now(), draftWeig
     bodyweight: exercise.equipmentType === "bodyweight",
     exercise,
     historicalSessions,
+    muscleActive: muscleKeptTraining(state.exercises, state.sets || [], exerciseId, now),
     currentSets,
     draftWeight: Number(draftWeight) || null,
     increment: defaults.increment,

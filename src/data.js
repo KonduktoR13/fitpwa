@@ -1,4 +1,5 @@
 import { defaultWeightIncrement } from "./coach/context.js";
+import { MUSCLES } from "./muscles.js";
 
 export const DATA_VERSION = 9;
 
@@ -69,6 +70,8 @@ export function migrateState(input, { language = "ru" } = {}) {
         Math.max(1, Math.round(Number(exercise.coachRepMin) || 8)),
         Math.round(Number(exercise.coachRepMax) || 12)
       ),
+      // Only present when chosen by hand; otherwise the name decides.
+      ...(MUSCLES.includes(exercise.muscle) ? { muscle: exercise.muscle } : {}),
       createdAt: exercise.createdAt || Date.now()
     };
   });

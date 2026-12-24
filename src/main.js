@@ -6,6 +6,7 @@ import { buildCoachContext, COACH_GOALS, coachGoal, coachSupported, defaultWeigh
 import { formatCoachRecommendation } from "./coach/messages.js";
 import { DATA_VERSION, exerciseDumbbellCount, isRowingExercise, migrateState, readBackup, reserveValue, uid } from "./data.js";
 import { assessSession, assessSet, dayKey, daysSince, estimatedE1rm, nextMilestone, recordSetIds, recordTarget, validE1rmSet, weeklyActivity } from "./insights.js";
+import { exerciseMuscles, MUSCLES, weeklyMuscleSets } from "./muscles.js";
 
 const STORAGE_KEY = "training-log-pwa-state-v1";
 const LANGUAGE_KEY = "training-log-pwa-language";
@@ -81,6 +82,18 @@ const categories = [
   ["cardio", "Кардио"],
   ["other", "Другое"]
 ];
+const muscleNames = {
+  chest: ["Грудь", "Rind"],
+  back: ["Спина", "Selg"],
+  shoulders: ["Плечи", "Õlad"],
+  biceps: ["Бицепс", "Biitseps"],
+  triceps: ["Трицепс", "Triitseps"],
+  quads: ["Квадрицепс", "Reie esikülg"],
+  hamstrings: ["Бицепс бедра", "Reie tagakülg"],
+  glutes: ["Ягодицы", "Tuharad"],
+  calves: ["Икры", "Sääred"],
+  core: ["Кор", "Kere"]
+};
 const equipment = [
   ["barbell", "Штанга"],
   ["dumbbell", "Гантели"],
@@ -613,6 +626,15 @@ function defaultStrengthType(exerciseId) {
   return todayStrengthSets(exerciseId, true).length < previous.filter((set) => set.warmup).length;
 }
 
+// After a long break the numbers of the last workout are a poor suggestion, so
+// the form starts from the lighter load the coach would advise.
+function comebackAdvice(exerciseId) {
+  const context = buildCoachContext(state, exerciseId);
+  if (!context.supported || context.currentSets.length || !context.historicalSessions.length) return null;
+  const advice = recommendNextSet(context);
+  return advice.weight != null && advice.reasonCodes.some((code) => ["layoff_return", "exercise_break"].includes(code)) ? advice : null;
+}
+
 function suggestedDraftSet(exerciseId, fallback = {}) {
   const warmup = fallback.warmup ?? defaultStrengthType(exerciseId);
   const today = todayStrengthSets(exerciseId, warmup);
@@ -623,6 +645,8 @@ function suggestedDraftSet(exerciseId, fallback = {}) {
   const changedToday = latest && previous[today.length - 1]?.weight !== latest.weight;
   const target = (changedToday ? latest : previous[today.length]) || latest || previous[0] || previousAll.at(-1) || null;
   const bodyweight = state.exercises.find((item) => item.id === exerciseId)?.equipmentType === "bodyweight";
+  const comeback = !warmup && !today.length ? comebackAdvice(exerciseId) : null;
+  if (comeback) return { weight: String(comeback.weight), reps: String(comeback.targetReps), reserve: fallback.reserve ?? "", warmup };
   return {
     weight: target ? String(target.weight) : fallback.weight || (bodyweight ? "0" : ""),
     reps: target ? String(target.reps) : fallback.reps || "8",
@@ -883,6 +907,7 @@ function renderExerciseForm(exercise = null) {
         <label>Оборудование<select name="equipmentType">${equipment.map(([k, v]) => `<option value="${k}" ${exercise?.equipmentType === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
         <label class="dumbbell-count-field ${exercise?.equipmentType === "dumbbell" ? "" : "is-hidden"}">Гантелей в упражнении<select name="dumbbellCount"><option value="2" ${dumbbellCount === 2 ? "selected" : ""}>Две</option><option value="1" ${dumbbellCount === 1 ? "selected" : ""}>Одна</option></select></label>
         <label class="bar-weight-field ${["barbell", "smith"].includes(exercise?.equipmentType) ? "" : "is-hidden"}">Вес грифа, кг<input name="barWeight" type="number" inputmode="decimal" min="0" step="0.25" value="${exercise?.barWeight ?? 20}" /></label>
+        ${showCoachSettings ? `<label class="wide">${tr("Основная мышца", "Põhilihas")}<select name="muscle"><option value="">${exercise ? tr(`Авто: ${muscleName(exerciseMuscles({ ...exercise, muscle: "" }).main)}`, `Automaatne: ${muscleName(exerciseMuscles({ ...exercise, muscle: "" }).main)}`) : tr("Авто, по названию", "Automaatne, nime järgi")}</option>${MUSCLES.map((key) => `<option value="${key}" ${exercise?.muscle === key ? "selected" : ""}>${muscleName(key)}</option>`).join("")}</select></label>` : ""}
         ${showCoachSettings ? `
           <fieldset class="wide coach-form-fields">
             <legend>Настройки тренера</legend>
@@ -906,6 +931,10 @@ function renderExerciseForm(exercise = null) {
       </div>
     </form>
   `;
+}
+
+function muscleName(key) {
+  return key ? tr(...muscleNames[key]) : tr("не определена", "määramata");
 }
 
 function renderNewExerciseEditor() {
@@ -973,6 +1002,7 @@ function renderStrengthEntry(exercise, editingSet) {
       : exercise.equipmentType === "bodyweight" ? tr("Доп. вес", "Lisaraskus") : "Вес";
   const hint = strengthWeightHint(exercise, values.weight);
   const showRir = !values.warmup || selectedRir !== "";
+  const comeback = editingSet || values.warmup ? null : comebackAdvice(exercise.id);
   return `
     <form class="set-entry workout-console ${editingSet ? "editing" : ""}" data-form="set" data-id="${exercise.id}" data-kind="strength" novalidate>
       ${renderEditBanner(editingSet, "Редактирование подхода")}
@@ -987,6 +1017,7 @@ function renderStrengthEntry(exercise, editingSet) {
         <label class="number-control"><span>Повторы</span><div><button type="button" data-step-field="reps" data-delta="-1" aria-label="${tr("Меньше повторов", "Vähem kordusi")}">−</button><input inputmode="${nativeKeyboard ? "numeric" : "none"}" name="reps" value="${esc(values.reps)}" placeholder="8" ${nativeKeyboard ? "" : "readonly"} data-set-field="reps" class="${keypadOpen && activeSetField === "reps" ? "active" : ""}" /><button type="button" data-step-field="reps" data-delta="1" aria-label="${tr("Больше повторов", "Rohkem kordusi")}">+</button></div></label>
       </div>
       ${hint ? `<small class="strength-weight-hint">${hint}</small>` : ""}
+      ${comeback && Number(values.weight) === comeback.weight ? `<small class="strength-weight-hint">${tr(`Перерыв ${comeback.signals.gapDays} дн., поэтому начинаем легче.`, `Paus ${comeback.signals.gapDays} päeva, seega alustame kergemalt.`)}</small>` : ""}
       ${keypadOpen ? renderKeypad() : ""}
       <div class="rir-control ${showRir ? "" : "is-hidden"}">
         <div><strong>RIR</strong><span>повторов в запасе</span></div>
@@ -1605,6 +1636,19 @@ function renderProgress(selectedId) {
   return selected ? renderProgressDetail(selected.exercise, selected.sessions) : renderProgressOverview(tracked);
 }
 
+// A plain fact about the last seven days; nothing is shown when they are empty.
+function renderMuscleWeek() {
+  const { muscles, unassigned } = weeklyMuscleSets(state.exercises, state.sets);
+  if (!muscles.length && !unassigned) return "";
+  const scale = Math.max(10, ...muscles.map((item) => item.sets));
+  return `
+    <section class="pg-card">
+      <div class="pg-card-head"><h2>${tr("Мышцы за 7 дней", "Lihased 7 päevaga")}</h2><span>${tr("подходы", "seeriad")}</span></div>
+      <div class="pg-muscles">${muscles.map(({ muscle, sets }) => `<div><span>${muscleName(muscle)}</span><i aria-hidden="true"><b style="width:${Math.round((sets / scale) * 100)}%"></b></i><strong>${formatWeight(sets)}</strong></div>`).join("")}</div>
+      <p class="pg-muscle-note">${tr("Помогающей мышце засчитана половина подхода. Для роста ориентир — около 10 в неделю, после перерыва меньше — это нормально.", "Abistavale lihasele läheb arvesse pool seeriat. Kasvuks on orientiir umbes 10 nädalas, pärast pausi on vähem täiesti normaalne.")}${unassigned ? ` ${tr(`Без мышцы: ${unassigned}. Её можно выбрать в настройках упражнения.`, `Lihaseta: ${unassigned}. Selle saad valida harjutuse seadetes.`)}` : ""}</p>
+    </section>`;
+}
+
 function renderProgressOverview(tracked) {
   const current = weeklyActivity(state.sets);
   const { streak } = current;
@@ -1636,6 +1680,7 @@ function renderProgressOverview(tracked) {
       <div class="pg-card-head"><h2>${tr("Регулярность", "Järjepidevus")}</h2><span>${paused ? tr("до перерыва", "enne pausi") : tr("тренировки по неделям", "treeningud nädalate kaupa")}</span></div>
       <div class="pg-weeks">${weeks.map((week, index) => `<div class="${index === weeks.length - 1 ? "now" : ""}" title="${formatDate(week.start)}: ${week.workouts}"><b>${week.workouts || ""}</b><i class="${week.workouts ? "" : "none"}" style="height:${week.workouts ? Math.round((week.workouts / peak) * 100) : 4}%"></i><small>${index === weeks.length - 1 && !paused ? tr("сейчас", "nüüd") : index % 3 === 0 || (paused && index === weeks.length - 1) ? formatDate(week.start) : ""}</small></div>`).join("")}</div>
     </section>
+    ${renderMuscleWeek()}
     ${latestRecords.length ? `
       <section class="pg-card pg-records">
         <div class="pg-card-head"><h2>${tr("Последние рекорды", "Viimased rekordid")}</h2></div>
@@ -2242,6 +2287,7 @@ async function saveExercise(form) {
     name,
     icon: String(data.get("icon")).trim() || "🏋️",
     category: data.get("category"),
+    muscle: String(data.get("muscle") || ""),
     equipmentType,
     dumbbellCount,
     barWeight: ["barbell", "smith"].includes(equipmentType) ? Math.max(0, parseLoad(data.get("barWeight")) || 0) : 0,
