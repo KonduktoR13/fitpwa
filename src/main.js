@@ -105,22 +105,25 @@ const equipment = [
   ["other", "Другое"]
 ];
 const seedExercises = [
-  ["Жим лёжа", "push", "barbell", "🏋️"],
-  ["Тяга горизонтального блока", "pull", "cable", "↔️"],
-  ["Жим гантелей сидя", "push", "dumbbell", "💪"],
-  ["Кроссовер", "push", "cable", "✳️"],
-  ["Трицепс на блоке", "push", "cable", "⬇️"],
-  ["Присед в смитте", "legs", "smith", "🦵"],
-  ["Румынская тяга", "legs", "dumbbell", "〽️"],
-  ["Выпады с гантелями", "legs", "dumbbell", "🚶"],
-  ["Тяга вертикального блока", "pull", "cable", "⬇️"],
-  ["Пресс", "core", "bodyweight", "◼️"],
-  ["Тяга гантели в наклоне", "pull", "dumbbell", "↙️"],
-  ["Разведения гантелей в стороны", "pull", "dumbbell", "↔️"],
-  ["Бицепс с гантелями", "pull", "dumbbell", "💪"],
-  ["Face pull", "pull", "cable", "🎯"],
-  ["Гребля", "cardio", "cardio", "🚣"]
+  ["Жим лёжа", "push", "barbell", "🏋️", "bench"],
+  ["Тяга горизонтального блока", "pull", "cable", "↔️", "cable-row"],
+  ["Жим гантелей сидя", "push", "dumbbell", "💪", "press"],
+  ["Кроссовер", "push", "cable", "✳️", "fly"],
+  ["Трицепс на блоке", "push", "cable", "⬇️", "triceps"],
+  ["Присед в смитте", "legs", "smith", "🦵", "squat"],
+  ["Румынская тяга", "legs", "dumbbell", "〽️", "rdl"],
+  ["Выпады с гантелями", "legs", "dumbbell", "🚶", "lunge"],
+  ["Тяга вертикального блока", "pull", "cable", "⬇️", "pulldown"],
+  ["Пресс", "core", "bodyweight", "◼️", "crunch"],
+  ["Тяга гантели в наклоне", "pull", "dumbbell", "↙️", "row"],
+  ["Разведения гантелей в стороны", "pull", "dumbbell", "↔️", "lateral"],
+  ["Бицепс с гантелями", "pull", "dumbbell", "💪", "curl"],
+  ["Face pull", "pull", "cable", "🎯", "face-pull"],
+  ["Гребля", "cardio", "cardio", "🚣", "rowing"]
 ];
+const artworkByName = new Map(seedExercises.map(([name, , , , artwork]) => [
+  name.toLowerCase().replaceAll("ё", "е"), artwork
+]));
 
 let deferredInstallPrompt = null;
 let storageFailed = false;
@@ -656,6 +659,10 @@ function suggestedDraftSet(exerciseId, fallback = {}) {
 }
 
 function iconHtml(exercise) {
+  const artwork = artworkByName.get(exercise.name.trim().toLowerCase().replaceAll("ё", "е"));
+  if (artwork && !exercise.useCustomImage) {
+    return `<img class="exercise-art" src="./exercises/${artwork}.webp" alt="" />`;
+  }
   if (exercise.image) return `<img src="${esc(exercise.image)}" alt="" />`;
   return `<span>${esc(exercise.icon || "🏋️")}</span>`;
 }
@@ -2297,14 +2304,14 @@ async function saveExercise(form) {
   };
   haptic(12);
   if (existing) {
-    Object.assign(existing, values, image ? { image } : {});
+    Object.assign(existing, values, image ? { image, useCustomImage: true } : {});
     saveState();
     notify("Упражнение обновлено", "success");
     closeOverlay();
     return;
   }
   const id = uid();
-  state.exercises.push({ id, ...values, image, createdAt: Date.now() });
+  state.exercises.push({ id, ...values, image, useCustomImage: Boolean(image), createdAt: Date.now() });
   saveState();
   clearOverlay();
   exerciseSearchQuery = "";

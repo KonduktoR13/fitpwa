@@ -130,6 +130,7 @@ button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 }
 .ex-card:active { transform: scale(0.98); background: var(--surface-2); }
 .ex-card .exercise-icon { width: 46px; height: 46px; margin: 0; border-radius: 14px; font-size: 1.35rem; }
+.ex-card .exercise-art { padding: 2px; background: #14161b; }
 .ex-card h3 { font-size: 1rem; line-height: 1.2; overflow-wrap: anywhere; }
 .ex-card p { margin-top: 3px; color: var(--muted); font-size: 0.78rem; }
 .ex-card-score { text-align: right; font-variant-numeric: tabular-nums; }

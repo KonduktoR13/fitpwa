@@ -64,6 +64,7 @@ export function migrateState(input, { language = "ru" } = {}) {
         : 0,
       icon: exercise.icon || "🏋️",
       image: exercise.image || "",
+      ...(exercise.image && exercise.useCustomImage === true ? { useCustomImage: true } : {}),
       weightIncrement,
       coachRepMin: Math.max(1, Math.round(Number(exercise.coachRepMin) || 8)),
       coachRepMax: Math.max(
