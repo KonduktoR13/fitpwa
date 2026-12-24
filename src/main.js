@@ -1,3 +1,4 @@
+import { catalogItem, normalizeName, updateCatalog } from "./catalog.js";
 import "./styles.css";
 import "./ui.css";
 import { estonianPhrases } from "./i18n.js";
@@ -116,13 +117,12 @@ const seedExercises = [
   ["Тяга вертикального блока", "pull", "cable", "⬇️", "pulldown"],
   ["Пресс", "core", "bodyweight", "◼️", "crunch"],
   ["Тяга гантели в наклоне", "pull", "dumbbell", "↙️", "row"],
-  ["Разведения гантелей в стороны", "pull", "dumbbell", "↔️", "lateral"],
   ["Бицепс с гантелями", "pull", "dumbbell", "💪", "curl"],
   ["Face pull", "pull", "cable", "🎯", "face-pull"],
   ["Гребля", "cardio", "cardio", "🚣", "rowing"]
 ];
 const artworkByName = new Map(seedExercises.map(([name, , , , artwork]) => [
-  name.toLowerCase().replaceAll("ё", "е"), artwork
+  normalizeName(name), artwork
 ]));
 
 // Match existing custom entries without adding duplicates to the default list.
@@ -131,7 +131,7 @@ artworkByName.set("жим гантелей лежа 30°", "incline-press");
 let deferredInstallPrompt = null;
 let storageFailed = false;
 let recoveredBadData = false;
-let state = loadState();
+let state = updateCatalog(loadState());
 let route = { name: "home" };
 let draftSet = { weight: "", reps: "8", reserve: "", warmup: false };
 let draftCardio = { minutes: "", seconds: "", distanceM: "", setting: "" };
@@ -662,7 +662,7 @@ function suggestedDraftSet(exerciseId, fallback = {}) {
 }
 
 function iconHtml(exercise) {
-  const artwork = artworkByName.get(exercise.name.trim().toLowerCase().replaceAll("ё", "е").replace(/\s+/g, " ").replace(" °", "°"));
+  const artwork = catalogItem(exercise.name)?.art || artworkByName.get(normalizeName(exercise.name));
   if (artwork && !exercise.useCustomImage) {
     return `<img class="exercise-art" src="./exercises/${artwork}.webp" alt="" />`;
   }
@@ -858,7 +858,7 @@ function lastUsedAt(exerciseId) {
 }
 
 function renderHomeExerciseGroups() {
-  const query = exerciseSearchQuery.trim().toLowerCase();
+  const query = normalizeName(exerciseSearchQuery);
   const favorites = new Set(state.settings.favoriteExerciseIds || []);
   const ordered = state.exercises
     .map((exercise) => ({ exercise, used: lastUsedAt(exercise.id) }))
@@ -869,7 +869,9 @@ function renderHomeExerciseGroups() {
   const filter = !known || (homeFilter === "mine" && !mine.length) ? mine.length ? "mine" : "all" : homeFilter;
   const matches = (exercise) => {
     const searchable = `${exercise.name} ${label(equipment, exercise.equipmentType)} ${label(categories, exercise.category)}`;
-    return `${searchable} ${localizeText(searchable)}`.toLowerCase().includes(query);
+    const item = catalogItem(exercise.name);
+    const aliases = item ? [item.name, ...item.aliases, item.keywords].join(" ") : "";
+    return normalizeName(`${searchable} ${localizeText(searchable)} ${aliases}`).includes(query);
   };
   const shown = query ? ordered.filter(({ exercise }) => matches(exercise))
     : filter === "mine" ? mine
@@ -2585,7 +2587,7 @@ async function importJson(input) {
   if (!confirm(`${summary}${replacing}\n\n${tr("Загрузить копию?", "Kas laadida varukoopia?")}`)) return;
   await shrinkStoredImages(imported);
   const previous = state;
-  state = imported;
+  state = updateCatalog(imported);
   exerciseDrafts.clear();
   lastTouchedSetId = null;
   if (!saveState()) {
