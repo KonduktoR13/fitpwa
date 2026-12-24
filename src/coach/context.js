@@ -1,5 +1,5 @@
 import { DEFAULT_COACH_CONFIG } from "./engine.js";
-import { muscleKeptTraining } from "../muscles.js";
+import { muscleKeptTraining, priorMuscleWork } from "../muscles.js";
 
 const EQUIPMENT_INCREMENTS = Object.freeze({
   barbell: 2.5,
@@ -30,18 +30,21 @@ function localDayKey(timestamp) {
 function inferredIncrement(exercise, sets) {
   const fallback = defaultWeightIncrement(exercise?.equipmentType, exercise?.dumbbellCount);
   const stored = Math.max(0.25, Number(exercise?.weightIncrement) || fallback);
-  if (stored !== fallback || !["cable", "machine", "other"].includes(exercise?.equipmentType)) return stored;
-  const loads = [...new Set(sets.map((set) => Math.round(Number(set.weight) * 100)).filter((load) => load > 0))].sort((a, b) => a - b);
+  if (exercise?.fixedIncrement || (stored !== fallback && !exercise?.reviewStep) || !["cable", "machine", "other", "dumbbell"].includes(exercise?.equipmentType)) return stored;
+  const loads = [...new Set(sets.filter(set => !set.warmup).map((set) => Math.round(Number(set.weight) * 100)).filter((load) => load > 0))].sort((a, b) => a - b);
   if (loads.length < 3) return stored;
   const gcd = (a, b) => (b ? gcd(b, a % b) : a);
   const spacing = loads.slice(1).reduce((step, load) => gcd(step, load - loads[0]), 0) / 100;
-  return spacing >= 1 && spacing % stored !== 0 ? spacing : stored;
+  if (exercise.equipmentType === "dumbbell" && (spacing >= stored || !loads.some((w, i) => i && w - loads[i - 1] === Math.round(spacing * 100)))) return stored;
+  return spacing >= 0.25 && spacing % stored !== 0 ? spacing : stored;
 }
 
 // A goal is only a named repetition range, so nothing extra has to be stored.
 export const COACH_GOALS = Object.freeze({
   strength: { repMin: 4, repMax: 6 },
   muscle: { repMin: 8, repMax: 12 },
+  accessory: { repMin: 10, repMax: 15 },
+  raises: { repMin: 12, repMax: 20 },
   endurance: { repMin: 15, repMax: 20 }
 });
 
@@ -81,12 +84,20 @@ export function buildCoachContext(state, exerciseId, now = Date.now(), draftWeig
   const historicalSessions = [...grouped.entries()]
     .filter(([key]) => key !== today)
     .map(([, sets]) => ({ date: sets[0]?.createdAt || 0, sets }));
-  const defaults = exerciseCoachDefaults(exercise, (state.sets || []).filter((set) => set.exerciseId === exerciseId));
+  const defaults = exerciseCoachDefaults(exercise, [...grouped.values()].flat());
+  // If this exercise usually follows presses, the observed performance already
+  // includes that workload. Only discount unusually high preceding volume.
+  const prior = time => priorMuscleWork(state.exercises, state.sets || [], exerciseId, time);
+  const recent = historicalSessions.slice(-3).filter(s => now - s.date <= 42 * 86400000);
+  const usual = recent.length >= 2 ? recent.map(s => prior(s.date)).sort((a,b) => a - b)[Math.floor((recent.length - 1) / 2)] : 0;
+  const priorWork = Math.max(0, prior(now) - usual);
   return {
     supported: true,
     bodyweight: exercise.equipmentType === "bodyweight",
     exercise,
     historicalSessions,
+    priorWork,
+    availableWeights: exercise.availableWeights,
     muscleActive: muscleKeptTraining(state.exercises, state.sets || [], exerciseId, now),
     currentSets,
     draftWeight: Number(draftWeight) || null,

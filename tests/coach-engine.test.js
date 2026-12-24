@@ -305,7 +305,10 @@ test("a hard session after a layoff does not add weight", () => {
 
 test("the advice never goes below the empty bar", () => {
   const result = recommend({ minWeight: 20, historicalSessions: [session(200, [set(22.5, 10, 2)])] });
-  assert.equal(result.weight, 20);
+  assert.ok(result.reasonCodes.includes("lighter_needed"));
+  assert.equal(result.weight, null);
+  const feasible = recommend({ minWeight: 20, historicalSessions: [session(200, [set(22.5, 15, 3)])] });
+  assert.equal(feasible.weight, 20);
 });
 
 test("a coarse weight stack keeps the load and trims repetitions", () => {

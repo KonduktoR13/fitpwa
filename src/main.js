@@ -2,7 +2,8 @@ import { catalogItem, normalizeName, updateCatalog } from "./catalog.js";
 import "./styles.css";
 import "./ui.css";
 import { estonianPhrases } from "./i18n.js";
-import { recommendNextSet, restAdvice, warmupPlan } from "./coach/engine.js";
+import { parseWeights, adjacentLoad, defaultRange } from "./coach/equipment.js";
+import { progressWindow, recommendNextSet, restAdvice, warmupPlan } from "./coach/engine.js";
 import { buildCoachContext, COACH_GOALS, coachGoal, coachSupported, defaultWeightIncrement, exerciseCoachDefaults } from "./coach/context.js";
 import { formatCoachRecommendation } from "./coach/messages.js";
 import { DATA_VERSION, exerciseDumbbellCount, isRowingExercise, migrateState, readBackup, reserveValue, uid } from "./data.js";
@@ -87,6 +88,9 @@ const muscleNames = {
   chest: ["Грудь", "Rind"],
   back: ["Спина", "Selg"],
   shoulders: ["Плечи", "Õlad"],
+  frontDelts: ["Передняя дельта", "Eesmine deltalihas"],
+  sideDelts: ["Средняя дельта", "Keskmine deltalihas"],
+  rearDelts: ["Задняя дельта", "Tagumine deltalihas"],
   biceps: ["Бицепс", "Biitseps"],
   triceps: ["Трицепс", "Triitseps"],
   quads: ["Квадрицепс", "Reie esikülg"],
@@ -373,6 +377,7 @@ function isEllipticalExercise(exercise) {
 function strengthWeightHint(exercise, weight) {
   if (["barbell", "smith"].includes(exercise?.equipmentType)) {
     const total = Number(String(weight || "").replace(",", "."));
+    if (exercise.barWeight == null) return tr("Общий вес с грифом. Массу грифа можно указать в «Править».", "Koguraskus koos kangiga. Kangi massi saab määrata muutmisvaates.");
     const barWeight = Math.max(0, Number(exercise.barWeight) || 0);
     if (!Number.isFinite(total) || total <= 0) return `Введите общий вес · гриф ${formatLoad(barWeight)} кг`;
     const platesPerSide = (total - barWeight) / 2;
@@ -381,9 +386,14 @@ function strengthWeightHint(exercise, weight) {
     return `Блины на сторону: ${formatLoad(platesPerSide)} кг · гриф ${formatLoad(barWeight)} кг`;
   }
   if (exercise?.equipmentType !== "dumbbell") return "";
+  const step = exerciseCoachDefaults(exercise, setsForExercise(exercise.id)).increment;
+  if (exercise.reviewStep && step === 8 && !exercise.availableWeights?.length) return tr("Проверьте шаг пары в «Править». Сохранено 8 кг, по 4 кг на руку.", "Kontrolli paari sammu. Salvestatud on 8 kg ehk 4 kg käe kohta.");
   const count = exerciseDumbbellCount(exercise);
-  const step = exerciseCoachDefaults(exercise).increment;
   const total = Number(String(weight || "").replace(",", "."));
+  if (exercise.availableWeights?.length) {
+    if (count === 1) return tr("Вес одной гантели", "Ühe hantli raskus");
+    return total > 0 ? tr(`По ${formatLoad(total / 2)} кг в каждой руке`, `Kummaski käes ${formatLoad(total / 2)} kg`) : tr("Сумма двух гантелей", "Kahe hantli koguraskus");
+  }
   if (count === 1) return `Вес одной гантели · шаг ±${formatLoad(step)} кг`;
   if (!Number.isFinite(total) || total <= 0) return `Введите общий вес двух гантелей · шаг пары ±${formatLoad(step)} кг`;
   const each = total / 2;
@@ -638,7 +648,7 @@ function comebackAdvice(exerciseId) {
   const context = buildCoachContext(state, exerciseId);
   if (!context.supported || context.currentSets.length || !context.historicalSessions.length) return null;
   const advice = recommendNextSet(context);
-  return advice.weight != null && advice.reasonCodes.some((code) => ["layoff_return", "exercise_break"].includes(code)) ? advice : null;
+  return advice.reasonCodes.some(code => ["layoff_return", "exercise_break", "return_limited", "lighter_needed", "check_equipment"].includes(code)) ? advice : null;
 }
 
 function suggestedDraftSet(exerciseId, fallback = {}) {
@@ -652,10 +662,10 @@ function suggestedDraftSet(exerciseId, fallback = {}) {
   const target = (changedToday ? latest : previous[today.length]) || latest || previous[0] || previousAll.at(-1) || null;
   const bodyweight = state.exercises.find((item) => item.id === exerciseId)?.equipmentType === "bodyweight";
   const comeback = !warmup && !today.length ? comebackAdvice(exerciseId) : null;
-  if (comeback) return { weight: String(comeback.weight), reps: String(comeback.targetReps), reserve: fallback.reserve ?? "", warmup };
+  if (comeback) return { weight: String(comeback.weight ?? ""), reps: String(comeback.targetReps ?? ""), reserve: fallback.reserve ?? "", warmup };
   return {
     weight: target ? String(target.weight) : fallback.weight || (bodyweight ? "0" : ""),
-    reps: target ? String(target.reps) : fallback.reps || "8",
+    reps: target ? String(target.reps) : fallback.reps || String(state.exercises.find(item => item.id === exerciseId)?.coachRepMin || 8),
     reserve: fallback.reserve ?? "",
     warmup
   };
@@ -782,6 +792,7 @@ function render() {
   `;
   applyDocumentLanguage();
   localizeUi(app);
+  fitWeightText();
   document.querySelector(".previous-strip-sets .current")?.scrollIntoView({ block: "nearest", inline: "center" });
 }
 
@@ -918,7 +929,7 @@ function renderExerciseForm(exercise = null) {
         <label>Группа<select name="category">${categories.map(([k, v]) => `<option value="${k}" ${exercise?.category === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
         <label>Оборудование<select name="equipmentType">${equipment.map(([k, v]) => `<option value="${k}" ${exercise?.equipmentType === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
         <label class="dumbbell-count-field ${exercise?.equipmentType === "dumbbell" ? "" : "is-hidden"}">Гантелей в упражнении<select name="dumbbellCount"><option value="2" ${dumbbellCount === 2 ? "selected" : ""}>Две</option><option value="1" ${dumbbellCount === 1 ? "selected" : ""}>Одна</option></select></label>
-        <label class="bar-weight-field ${["barbell", "smith"].includes(exercise?.equipmentType) ? "" : "is-hidden"}">Вес грифа, кг<input name="barWeight" type="number" inputmode="decimal" min="0" step="0.25" value="${exercise?.barWeight ?? 20}" /></label>
+        <label class="wide bar-weight-field ${["barbell", "smith"].includes(exercise?.equipmentType) ? "" : "is-hidden"}">${tr("Вес грифа, кг", "Kangi mass, kg")}<input name="barWeight" placeholder="${tr("Неизвестен", "Teadmata")}" type="text" inputmode="decimal" value="${exercise?.barWeight ?? ""}" /><small>${tr("Для EZ-грифа укажите его фактическую массу. Если она неизвестна, оставьте поле пустым и записывайте общий вес.", "EZ-kangi puhul sisesta selle tegelik mass. Kui mass pole teada, jäta väli tühjaks ja märgi koguraskus.")}</small></label>
         ${showCoachSettings ? `<label class="wide">${tr("Основная мышца", "Põhilihas")}<select name="muscle"><option value="">${exercise ? tr(`Авто: ${muscleName(exerciseMuscles({ ...exercise, muscle: "" }).main)}`, `Automaatne: ${muscleName(exerciseMuscles({ ...exercise, muscle: "" }).main)}`) : tr("Авто, по названию", "Automaatne, nime järgi")}</option>${MUSCLES.map((key) => `<option value="${key}" ${exercise?.muscle === key ? "selected" : ""}>${muscleName(key)}</option>`).join("")}</select></label>` : ""}
         ${showCoachSettings ? `
           <fieldset class="wide coach-form-fields">
@@ -926,12 +937,16 @@ function renderExerciseForm(exercise = null) {
             <label class="wide">${tr("Цель", "Eesmärk")}<select data-coach-goal>${[
               ["strength", tr("Сила · 4–6 повторений", "Jõud · 4–6 kordust")],
               ["muscle", tr("Мышечная масса · 8–12", "Lihasmass · 8–12")],
+              ["accessory", tr("Изоляция · 10–15", "Isolatsioon · 10–15")],
+              ["raises", tr("Махи и разведения · 12–20", "Tõsted ja lendamised · 12–20")],
               ["endurance", tr("Выносливость · 15–20", "Vastupidavus · 15–20")],
               ["custom", tr("Свой диапазон", "Oma vahemik")]
             ].map(([key, text]) => `<option value="${key}" ${coachGoal(coachDefaults.repMin, coachDefaults.repMax) === key ? "selected" : ""}>${text}</option>`).join("")}</select></label>
             <label><span class="weight-increment-label">${pairedDumbbells ? "Минимальный шаг общего веса, кг" : "Минимальный шаг веса, кг"}</span><input name="weightIncrement" type="number" inputmode="decimal" min="0.25" step="0.25" required value="${coachDefaults.increment}" /></label>
             <label>Нижняя граница повторений<input name="coachRepMin" type="number" inputmode="numeric" min="1" max="99" required value="${coachDefaults.repMin}" /></label>
             <label>Верхняя граница повторений<input name="coachRepMax" type="number" inputmode="numeric" min="1" max="100" required value="${coachDefaults.repMax}" /></label>
+            <label class="wide load-list ${["bodyweight", "cardio"].includes(exercise?.equipmentType) ? "is-hidden" : ""}">${tr("Доступные веса, кг", "Saadaolevad raskused, kg")}<input name="availableWeights" value="${(exercise?.availableWeights || []).map(formatLoad).join(" ")}" placeholder="10 12 14 17,5 20" /></label>
+            <small class="load-list ${["bodyweight", "cardio"].includes(exercise?.equipmentType) ? "is-hidden" : ""}">${tr("Через пробел. Для пары укажите сумму двух гантелей. Для штанги включите гриф. Пустое поле оставляет обычный шаг.", "Eralda tühikuga. Paaril märgi mõlema hantli summa, kangil koos kangi massiga. Tühi väli kasutab tavalist sammu.")}</small>
             <small class="coach-weight-semantics">${pairedDumbbells ? "Для пары указывается сумма двух одинаковых гантелей; шаг тоже общий для пары." : "Используется только для локальных рекомендаций силовых подходов."}</small>
           </fieldset>
         ` : ""}
@@ -1028,8 +1043,8 @@ function renderStrengthEntry(exercise, editingSet) {
         <label class="number-control"><span>${weightLabel} <small>кг</small></span><div><button type="button" data-step-field="weight" data-delta="-${weightIncrement}" aria-label="${tr("Уменьшить вес", "Vähenda raskust")}">−</button><input inputmode="${nativeKeyboard ? "decimal" : "none"}" name="weight" value="${esc(values.weight)}" placeholder="—" ${nativeKeyboard ? "" : "readonly"} data-set-field="weight" class="${keypadOpen && activeSetField === "weight" ? "active" : ""}" /><button type="button" data-step-field="weight" data-delta="${weightIncrement}" aria-label="${tr("Увеличить вес", "Suurenda raskust")}">+</button></div></label>
         <label class="number-control"><span>Повторы</span><div><button type="button" data-step-field="reps" data-delta="-1" aria-label="${tr("Меньше повторов", "Vähem kordusi")}">−</button><input inputmode="${nativeKeyboard ? "numeric" : "none"}" name="reps" value="${esc(values.reps)}" placeholder="8" ${nativeKeyboard ? "" : "readonly"} data-set-field="reps" class="${keypadOpen && activeSetField === "reps" ? "active" : ""}" /><button type="button" data-step-field="reps" data-delta="1" aria-label="${tr("Больше повторов", "Rohkem kordusi")}">+</button></div></label>
       </div>
-      ${hint ? `<small class="strength-weight-hint">${hint}</small>` : ""}
-      ${comeback && Number(values.weight) === comeback.weight ? `<small class="strength-weight-hint">${tr(`Перерыв ${comeback.signals.gapDays} дн., поэтому начинаем легче.`, `Paus ${comeback.signals.gapDays} päeva, seega alustame kergemalt.`)}</small>` : ""}
+      ${hint ? `<small class="strength-weight-hint equipment-hint">${hint}</small>` : ""}
+      ${comeback && !comeback.reasonCodes.includes("return_limited") && Number(values.weight) === comeback.weight ? `<small class="strength-weight-hint">${tr(`Перерыв ${comeback.signals.gapDays} дн., поэтому начинаем легче.`, `Paus ${comeback.signals.gapDays} päeva, seega alustame kergemalt.`)}</small>` : ""}
       ${keypadOpen ? renderKeypad() : ""}
       <div class="rir-control ${showRir ? "" : "is-hidden"}">
         <div><strong>RIR</strong><span>повторов в запасе</span></div>
@@ -1341,11 +1356,12 @@ function renderCoachSheet() {
   const bodyweight = coachContext.bodyweight;
   const setText = (weight, reps) => bodyweight && !weight ? `${reps} ${view.copy.repsOnly}` : `${formatLoad(weight)} × ${reps}`;
   const rest = canApply ? restAdvice(coachContext) : null;
-  const recordReps = canApply && ["hold", "increase"].includes(recommendation.action) && !recommendation.reasonCodes.some((code) => ["return_day", "layoff_return"].includes(code))
+  const recordReps = canApply && ["hold", "increase"].includes(recommendation.action) && !recommendation.reasonCodes.some((code) => ["return_day", "layoff_return", "return_limited", "prior_work", "exercise_break", "equipment_changed", "plateau_recheck"].includes(code))
     ? recordTarget(recommendation.weight, recommendation.targetReps, setsForExercise(exercise.id)) : null;
   const started = todayStrengthSets(exercise.id).length > 0;
-  const warmups = canApply && !started && !bodyweight
-    ? warmupPlan(recommendation.weight, coachContext.increment, ["barbell", "smith"].includes(exercise.equipmentType) ? exercise.barWeight : 0)
+  const unknownBar = ["barbell", "smith"].includes(exercise.equipmentType) && exercise.barWeight == null;
+  const warmups = canApply && !started && !bodyweight && (!unknownBar || exercise.availableWeights?.length)
+    ? warmupPlan(recommendation.weight, coachContext.increment, ["barbell", "smith"].includes(exercise.equipmentType) ? exercise.barWeight ?? 0 : 0, exercise.availableWeights)
     : [];
   const hint = canApply ? strengthWeightHint(exercise, recommendation.weight) : "";
   return `
@@ -1367,7 +1383,7 @@ function renderCoachSheet() {
         <p class="coach-explanation">${view.explanation}</p>
         ${last ? `<div class="coach-facts"><span>${view.copy.last} · ${relativeDay(last.date)}</span><p>${last.sets.map((set) => `<b>${setText(set.weight, set.reps)}<small>RIR ${set.rir}</small></b>`).join("")}</p></div>` : ""}
         ${warmups.length ? `<div class="coach-facts"><span>${view.copy.warmup}</span><p>${warmups.map((set) => `<button type="button" data-action="apply-set-chip" data-weight="${set.weight}" data-reps="${set.reps}" data-warmup="true">${formatLoad(set.weight)} × ${set.reps}</button>`).join("")}</p></div>` : ""}
-        ${!canApply && recommendation.action === "insufficient_data" ? `<p class="muted">${view.copy.noApply}</p>` : ""}
+        ${!canApply && recommendation.reasonCodes.includes("enter_starting_weight") ? `<p class="muted">${view.copy.noApply}</p>` : ""}
         ${recommendation.action === "finish" ? `<p class="muted">${view.copy.finishHint}</p>` : ""}
         <div class="coach-actions">
           ${canApply ? `<button class="primary" type="button" data-action="apply-coach">${view.copy.apply}</button>` : `<button type="button" data-action="close-overlay">${view.copy.close}</button>`}
@@ -1439,7 +1455,7 @@ function refreshStrengthValidity(form) {
 }
 
 function updateStrengthWeightHint(form) {
-  const hint = form?.querySelector(".strength-weight-hint");
+  const hint = form?.querySelector(".equipment-hint");
   if (!hint) return;
   const exercise = state.exercises.find((item) => item.id === form.dataset.id);
   hint.textContent = localizeText(strengthWeightHint(exercise, form.elements.weight?.value));
@@ -1741,6 +1757,23 @@ function progressTabs(exercise, sessions) {
   ].filter(Boolean);
 }
 
+function renderTrainingTrend(sessions) {
+  const trend = progressWindow(sessions);
+  const title = tr("За 8 недель", "8 nädala jooksul");
+  if (!trend.reason) {
+    return `<section class="pg-card"><strong>${title}</strong><p class="pg-note">${tr("Для сравнения нужны хотя бы две сопоставимые тренировки в каждой половине периода.", "Võrdluseks on vaja kummaski neljanädalases osas vähemalt kahte võrreldavat treeningut.")}</p></section>`;
+  }
+  const label = trend.shared != null
+    ? tr(`Повторы в первом подходе · ${formatLoad(trend.shared)} кг`, `Esimese seeria kordused · ${formatLoad(trend.shared)} kg`)
+    : tr("Расчётный максимум, кг", "Arvestuslik maksimum, kg");
+  const note = trend.reason === "up" ? tr("Результат вырос.", "Tulemus paranes.")
+    : trend.reason === "down" ? tr("Результат снизился. Проверьте, как менялись отдых и нагрузка.", "Tulemus langes. Vaata üle puhkus ja koormus.")
+      : tr("Результат стабилен. Проверьте шаг веса и запас повторов.", "Tulemus on stabiilne. Kontrolli raskuse sammu ja varu.");
+  return `<section class="pg-card"><strong>${title} · ${formatWeight(trend.before)} → ${formatWeight(trend.after)}</strong>
+    <p class="pg-note">${label}. ${tr("Медианы двух периодов по 4 недели.", "Kahe neljanädalase perioodi mediaanid.")}</p>
+    <p>${note} ${trend.hard ? tr("Как минимум в половине недавних первых подходов оставалось 0–1 повтор.", "Vähemalt pooltes hiljutistes esimestes seeriates jäi varuks 0–1 kordust.") : ""}</p></section>`;
+}
+
 function renderProgressDetail(exercise, sessions) {
   const info = headline(exercise, sessions);
   const cardio = isCardioExercise(exercise);
@@ -1781,6 +1814,7 @@ function renderProgressDetail(exercise, sessions) {
       ${tab.note ? `<p class="pg-note">${tab.note}</p>` : ""}
     </section>
     ${renderPersonalBests(exercise, sessions, all)}
+    ${!cardio ? renderTrainingTrend(sessions) : ""}
     ${!cardio && previous && last.bestSessionE1RM ? renderStrengthChanges(last, previous, sessions) : ""}
     <section class="pg-card">
       <div class="pg-card-head"><h2>Последние тренировки</h2></div>
@@ -2159,6 +2193,15 @@ function bindAppEvents(app) {
     if (event.target.dataset.form === "exercise") saveExercise(event.target);
   });
   app.addEventListener("input", ({ target }) => {
+    const editor = target.closest("[data-form='exercise']");
+    if (editor && target.name === "weightIncrement") editor.dataset.manualStep = "1";
+    if (editor && ["coachRepMin", "coachRepMax"].includes(target.name)) editor.dataset.manualRange = "1";
+    if (editor && !editor.dataset.id && target.name === "name" && !editor.dataset.manualRange) {
+      const [min, max] = defaultRange(target.value);
+      editor.elements.coachRepMin.value = min;
+      editor.elements.coachRepMax.value = max;
+      editor.querySelector("[data-coach-goal]").value = coachGoal(min, max);
+    }
     if (target.id === "search") {
       exerciseSearchQuery = target.value;
       const groups = app.querySelector(".exercise-groups");
@@ -2176,6 +2219,7 @@ function bindAppEvents(app) {
     const form = target.closest("[data-form='exercise']");
     if (form && (target.name === "equipmentType" || target.name === "dumbbellCount")) updateExerciseForm(form);
     if (form && target.matches("[data-coach-goal]") && COACH_GOALS[target.value]) {
+      form.dataset.manualRange = "1";
       form.elements.coachRepMin.value = COACH_GOALS[target.value].repMin;
       form.elements.coachRepMax.value = COACH_GOALS[target.value].repMax;
     }
@@ -2210,7 +2254,10 @@ function updateExerciseForm(form) {
   if (form.elements.weightIncrement) form.elements.weightIncrement.value = String(defaultWeightIncrement(type, count));
   form.querySelector(".dumbbell-count-field").classList.toggle("is-hidden", type !== "dumbbell");
   form.querySelector(".bar-weight-field").classList.toggle("is-hidden", !usesBar);
-  if (usesBar && form.elements.barWeight.value === "") form.elements.barWeight.value = "20";
+  if (!usesBar) form.elements.barWeight.value = "";
+  form.querySelectorAll(".load-list").forEach(el => el.classList.toggle("is-hidden", ["bodyweight", "cardio"].includes(type)));
+  if (form.elements.availableWeights) form.elements.availableWeights.value = "";
+  delete form.dataset.manualStep;
   updateExerciseWeightSemantics(form);
 }
 
@@ -2218,7 +2265,15 @@ function strengthForm() {
   return document.querySelector("[data-form='set'][data-kind='strength']");
 }
 
+function fitWeightText() {
+  const input = strengthForm()?.elements.weight;
+  if (!input) return;
+  const size = input.clientWidth / (0.72 * Math.max(1, input.value.length));
+  input.style.fontSize = size < 31 ? `min(${Math.max(12, size)}px, 7.4vw)` : "";
+}
+
 function refreshStrengthForm() {
+  fitWeightText();
   const form = strengthForm();
   if (!form) return;
   updateStrengthWeightHint(form);
@@ -2231,7 +2286,12 @@ function stepField(button) {
   const weight = button.dataset.stepField === "weight";
   const exercise = state.exercises.find((item) => item.id === form.dataset.id);
   const minimum = !weight ? 1 : exercise?.equipmentType === "bodyweight" ? 0 : 0.25;
-  const next = Math.max(minimum, (parseLoad(input.value) || 0) + Number(button.dataset.delta));
+  const current = parseLoad(input.value) || 0;
+  const delta = Number(button.dataset.delta);
+  const floor = weight ? Math.max(minimum, exercise?.barWeight || 0) : minimum;
+  const next = weight && exercise?.availableWeights?.length
+    ? adjacentLoad(current, Math.sign(delta), { availableWeights: exercise.availableWeights, minWeight: floor }) ?? (current || exercise.availableWeights[0])
+    : Math.max(floor, current + delta);
   input.value = String(weight ? Math.round(next * 100) / 100 : Math.round(next));
   haptic(6);
   captureForm();
@@ -2294,6 +2354,17 @@ async function saveExercise(form) {
   const equipmentType = String(data.get("equipmentType") || "other");
   const dumbbellCount = equipmentType === "dumbbell" ? Math.max(1, Math.min(2, Number(data.get("dumbbellCount")) || 2)) : 1;
   const existing = form.dataset.id ? state.exercises.find((exercise) => exercise.id === form.dataset.id) : null;
+  const barWeight = ["barbell", "smith"].includes(equipmentType)
+    ? (data.get("barWeight") === "" ? null : parseLoad(data.get("barWeight"))) : 0;
+  if (barWeight !== null && (!Number.isFinite(barWeight) || barWeight < 0 || Math.abs(barWeight * 100 - Math.round(barWeight * 100)) > 1e-6)) {
+    alert(tr("Проверьте массу грифа или оставьте поле пустым.", "Kontrolli kangi massi või jäta väli tühjaks."));
+    return;
+  }
+  const availableWeights = ["bodyweight", "cardio"].includes(equipmentType) ? [] : parseWeights(data.get("availableWeights") || "");
+  if (!availableWeights || availableWeights.some(w => w < barWeight)) {
+    alert(tr("Укажите положительные веса через пробел. Каждый вес должен включать гриф.", "Sisesta positiivsed raskused tühikutega. Iga raskus peab sisaldama kangi massi."));
+    return;
+  }
   const repMin = Math.max(1, Math.round(Number(data.get("coachRepMin")) || existing?.coachRepMin || 8));
   const values = {
     name,
@@ -2302,7 +2373,10 @@ async function saveExercise(form) {
     muscle: String(data.get("muscle") || ""),
     equipmentType,
     dumbbellCount,
-    barWeight: ["barbell", "smith"].includes(equipmentType) ? Math.max(0, parseLoad(data.get("barWeight")) || 0) : 0,
+    barWeight,
+    availableWeights,
+    reviewStep: Boolean(existing?.reviewStep && !form.dataset.manualStep && !availableWeights.length && equipmentType === "dumbbell" && dumbbellCount === 2),
+    fixedIncrement: Boolean(form.dataset.manualStep || (existing?.fixedIncrement && existing.equipmentType === equipmentType)),
     weightIncrement: Math.max(0.25, Number(data.get("weightIncrement")) || existing?.weightIncrement || defaultWeightIncrement(equipmentType, dumbbellCount)),
     coachRepMin: repMin,
     coachRepMax: Math.max(repMin, Math.round(Number(data.get("coachRepMax")) || existing?.coachRepMax || 12))

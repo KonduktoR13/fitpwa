@@ -2,7 +2,7 @@
 // Estonian. The user can override the main muscle in the exercise form.
 import { dayKey } from "./insights.js";
 
-export const MUSCLES = Object.freeze(["chest", "back", "shoulders", "biceps", "triceps", "quads", "hamstrings", "glutes", "calves", "core"]);
+export const MUSCLES = Object.freeze(["chest", "back", "shoulders", "frontDelts", "sideDelts", "rearDelts", "biceps", "triceps", "quads", "hamstrings", "glutes", "calves", "core"]);
 
 // First match wins, so specific names stand before general ones.
 const RULES = [
@@ -18,13 +18,15 @@ const RULES = [
   [/пресс|скручив|планк|подъ[её]м.*ног|crunch|plank|sit.?up|leg raise|\babs\b|kõhu/, "core"],
   [/трицеп|французск|жим.*узк|разгибани.*рук|triceps|triitseps|skull|pushdown|close.?grip bench/, "triceps"],
   [/бицеп|сгибани.*рук|молот|biceps|biitseps|curl/, "biceps"],
-  [/face ?pull|тяг.*лиц|задн.*дельт|обратн.*развед|развед.*наклон|махи.*наклон|rear delt|reverse fly/, "shoulders", ["back"]],
-  [/развед.*сторон|протяжк|отведени.*рук.*сторон|махи|подъ[её]м.*(сторон|перед)|lateral|front raise|тяга.*подбород|upright row|шраг|shrug/, "shoulders"],
-  [/развед|кроссовер|бабочк|сведени|crossover|\bfly|flye|pec ?dec/, "chest", ["shoulders"]],
-  [/жим.*(сидя|стоя|голов|плеч|арнольд)|армейск|дельт|overhead|shoulder|military|arnold|\bohp\b|õlapress/, "shoulders", ["triceps"]],
+  [/face ?pull|тяг.*лиц|задн.*дельт|обратн.*развед|развед.*наклон|махи.*наклон|rear delt|reverse fly|ettekallutatult|ristplokil/, "rearDelts", ["back"]],
+  [/передн.*дельт|подъ[её]м.*перед|front raise/, "frontDelts"],
+  [/шраг|shrug/, "back"],
+  [/средн.*дельт|развед.*сторон|протяжк|отведени.*рук.*сторон|махи|подъ[её]м.*сторон|lateral|тяга.*подбород|upright row|külgedele|lõuani|kõrvale/, "sideDelts"],
+  [/развед|кроссовер|бабочк|сведени|crossover|\bfly|flye|pec ?dec/, "chest", ["frontDelts"]],
+  [/жим.*(сидя|стоя|голов|плеч|арнольд)|армейск|дельт|overhead|shoulder|military|arnold|\bohp\b|õlapress|istudes hantlite surumine/, "frontDelts", ["triceps", "sideDelts"]],
   [/пуловер|пулловер|pullover/, "back"],
   [/подтягив|тяга|pull.?up|chin.?up|pull.?down|\brow|lat pull|tõmme|lõuatõm/, "back", ["biceps"]],
-  [/жим|отжим|брусь|bench|chest|push.?up|\bdips?\b|груд|rinnalt|surumine|kätekõver/, "chest", ["triceps", "shoulders"]]
+  [/жим|отжим|брусь|bench|chest|push.?up|\bdips?\b|груд|rinnalt|surumine|kätekõver/, "chest", ["triceps", "frontDelts"]]
 ];
 
 export function exerciseMuscles(exercise) {
@@ -79,4 +81,16 @@ export function muscleKeptTraining(exercises, sets, exerciseId, now = Date.now()
     .filter((set) => same.has(set.exerciseId)).map((set) => dayKey(set.createdAt)));
   days.delete(today);
   return days.size >= 4;
+}
+
+// Conservative signal for the first set, with the same half credit as weekly volume.
+export function priorMuscleWork(exercises, sets, exerciseId, now) {
+  const muscles = new Map(exercises.map(e => [e.id, exerciseMuscles(e)]));
+  const main = muscles.get(exerciseId)?.main;
+  if (!main) return 0;
+  return workSets(sets, now - 3 * 3600000, now).reduce((sum, set) => {
+    if (set.exerciseId === exerciseId || dayKey(set.createdAt) !== dayKey(now)) return sum;
+    const other = muscles.get(set.exerciseId);
+    return sum + (other?.main === main ? 1 : other?.assisting.includes(main) ? 0.5 : 0);
+  }, 0);
 }

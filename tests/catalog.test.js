@@ -26,7 +26,7 @@ test("catalog entries have artwork and muscle rules, deletions persist", () => {
   for (const exercise of state.exercises) {
     const { art } = catalogItem(exercise.name);
     assert.ok(existsSync(new URL(`../public/exercises/${art}.webp`, import.meta.url)));
-    assert.equal(exerciseMuscles(exercise).main, ({ "leg-curl": "hamstrings", "leg-extension": "quads", "calf-raise": "calves", "french-press": "triceps" })[art] || "shoulders");
+    assert.equal(exerciseMuscles(exercise).main, ({ "leg-curl": "hamstrings", "leg-extension": "quads", "calf-raise": "calves", "french-press": "triceps", "reverse-cable": "rearDelts", "reverse-dumbbell": "rearDelts" })[art] || "sideDelts");
   }
   state.exercises = [];
   assert.deepEqual(updateCatalog(migrateState(state)).exercises, []);

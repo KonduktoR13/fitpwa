@@ -1,3 +1,4 @@
+import { readBackup } from "../src/data.js";
 import fs from "node:fs";
 import path from "node:path";
 import { recommendNextSet } from "../src/coach/engine.js";
@@ -5,7 +6,7 @@ import { buildCoachContext, coachSupported } from "../src/coach/context.js";
 import { formatCoachRecommendation } from "../src/coach/messages.js";
 
 const sourcePath = path.resolve(process.argv[2] || "training-log-2026-08-11.json");
-const source = JSON.parse(fs.readFileSync(sourcePath, "utf8"));
+const { state: source } = readBackup(fs.readFileSync(sourcePath, "utf8"));
 const date = (timestamp) => new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Europe/Tallinn",
   year: "numeric",

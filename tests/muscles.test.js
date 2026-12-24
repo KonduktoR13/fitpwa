@@ -11,10 +11,10 @@ const strength = (exerciseId, daysAgo, weight = 60, reps = 10, reserve = 2) => (
 
 test("muscles are recognised from exercise names", () => {
   const expected = {
-    "Жим лёжа": "chest", "Тяга горизонтального блока": "back", "Жим гантелей сидя": "shoulders", "Кроссовер": "chest",
+    "Жим лёжа": "chest", "Тяга горизонтального блока": "back", "Жим гантелей сидя": "frontDelts", "Кроссовер": "chest",
     "Трицепс на блоке": "triceps", "Присед в смитте": "quads", "Румынская тяга": "hamstrings", "Выпады с гантелями": "quads",
-    "Тяга вертикального блока": "back", "Пресс": "core", "Тяга гантели в наклоне": "back", "Разведения гантелей в стороны": "shoulders",
-    "Бицепс с гантелями": "biceps", "Face pull": "shoulders", "Жим ногами": "quads", "Сгибание ног лёжа": "hamstrings",
+    "Тяга вертикального блока": "back", "Пресс": "core", "Тяга гантели в наклоне": "back", "Разведения гантелей в стороны": "sideDelts",
+    "Бицепс с гантелями": "biceps", "Face pull": "rearDelts", "Жим ногами": "quads", "Сгибание ног лёжа": "hamstrings",
     "Бицепс бедра": "hamstrings", "Жим узким хватом": "triceps", "Подтягивания узким хватом": "back", "Разведения гантелей лёжа": "chest",
     "Leg press": "quads", "Bench press": "chest", "Lat pulldown": "back", "Подъём на носки": "calves", "Подъём ног в висе": "core"
   };
@@ -28,7 +28,7 @@ test("weekly sets count helpers as half and skip warm-ups and old sets", () => {
   const exercises = [{ id: "bench", name: "Жим лёжа" }, { id: "x", name: "Моё" }];
   const sets = [strength("bench", 0), strength("bench", 6), strength("bench", 7), { ...strength("bench", 1), warmup: true }, strength("x", 1)];
   const result = weeklyMuscleSets(exercises, sets, NOW);
-  assert.deepEqual(result, { muscles: [{ muscle: "chest", sets: 2 }, { muscle: "triceps", sets: 1 }, { muscle: "shoulders", sets: 1 }], unassigned: 1 });
+  assert.deepEqual(result, { muscles: [{ muscle: "chest", sets: 2 }, { muscle: "triceps", sets: 1 }, { muscle: "frontDelts", sets: 1 }], unassigned: 1 });
 });
 
 test("a chosen muscle survives a backup and nothing is added otherwise", () => {

@@ -1,3 +1,5 @@
+import { adjacentLoad, weightList } from "./equipment.js";
+
 export const COACH_ACTIONS = Object.freeze({
   HOLD: "hold",
   INCREASE: "increase",
@@ -176,16 +178,17 @@ function layoffShare(days) {
 // Finds a load whose expected repetitions, with the wanted reserve, fit the
 // range. Falls back to fewer repetitions when the equipment has no such load.
 function fitLoad({ reps, weight, loss, rir, strict, model }) {
-  const { base, increment, config, minWeight } = model;
+  const { base, config, minWeight } = model;
   const expected = (candidate) => Math.round(capacityAt(reps, weight + base, candidate + base, model.curve) - loss - rir);
   const here = expected(weight);
   if (here >= config.repMin) return { weight, reps: here, rir };
-  if (!strict && here === config.repMin - 1) return { weight, reps: config.repMin, rir: rir - 1 };
-  const coarse = increment / (weight + base) > config.coarseStep;
+  if (!strict && rir > 1 && here === config.repMin - 1) return { weight, reps: config.repMin, rir: rir - 1 };
+  const lower = adjacentLoad(weight, -1, model);
+  const coarse = lower == null || (weight - lower) / (weight + base) > config.coarseStep;
   if (!(coarse && here >= config.repMin - 3)) {
     const floor = Math.max(minWeight, (weight + base) * (1 - config.maxDrop) - base);
     let best = null;
-    for (let candidate = weight - increment; candidate >= floor - 1e-9 || (!best && candidate >= minWeight); candidate -= increment) {
+    for (let candidate = lower; candidate >= floor - 1e-9; candidate = adjacentLoad(candidate, -1, model)) {
       best = { weight: candidate, reps: Math.max(1, expected(candidate)), rir };
       if (best.reps >= config.repMin) break;
     }
@@ -212,6 +215,7 @@ function startingRecommendation({ all, sessions, before, draftWeight, model, con
     return result(COACH_ACTIONS.HOLD, confidence, {
       weight,
       reps: range,
+      targetReps: config.repMin,
       targetRir: config.targetRir,
       reasonCodes: base ? ["no_history", "bodyweight_start"] : ["no_history", "use_user_starting_weight"]
     });
@@ -224,21 +228,30 @@ function startingRecommendation({ all, sessions, before, draftWeight, model, con
   const gapDays = latest.date > 0 ? (now - latest.date) / DAY_MS : 0;
   const signals = { lastWeight: anchor, lastReps: Number(opener.reps), lastRir: Number(opener.rir), gapDays: Math.floor(gapDays) };
 
+  const next = adjacentLoad(anchor, 1, model);
+  const cautious = model.priorWork >= 2;
   if (gapDays > config.layoffDays) {
     // Other exercises kept the muscle trained: only this movement is unfamiliar.
     const share = muscleActive ? 0.9 : layoffShare(gapDays);
     const rir = muscleActive ? config.targetRir : config.returnRir;
     const steps = Math.max(1, Math.ceil(((anchor + base) * (1 - share)) / increment - 1e-9));
-    const weight = Math.max(Math.min(anchor, minWeight), anchor - steps * increment);
+    const desired = (anchor + base) * share - base;
+    const weight = model.availableWeights.length
+      ? model.availableWeights.findLast(w => w <= desired + 1e-9) ?? model.availableWeights[0]
+      : Math.max(minWeight, round2(anchor - Math.min(steps, Math.floor((anchor - minWeight) / increment + 1e-9)) * increment));
+    const limited = weight > desired + 1e-9;
+    if (limited && !base && capacityAt(openerCapacity, (anchor + base) * share, weight, model.curve) < rir + 0.5) {
+      return result(COACH_ACTIONS.INSUFFICIENT, confidence, { reasonCodes: ["lighter_needed"], signals });
+    }
     const middle = Math.round((config.repMin + config.repMax) / 2);
     const expected = Math.round(capacityAt(openerCapacity, (anchor + base) * share, weight + base, model.curve) - rir);
-    const target = clamp(expected, Math.min(middle, Math.max(3, Math.round(Number(opener.reps) / 2))), middle);
+    const target = clamp(expected, 1, middle);
     return result(weight < anchor ? COACH_ACTIONS.DECREASE : COACH_ACTIONS.HOLD, confidence, {
       weight,
       reps: around(target, 1, config.repMax),
       targetReps: target,
       targetRir: { min: rir, max: rir + 1 },
-      reasonCodes: muscleActive ? ["exercise_break"] : ["layoff_return", "layoff_volume"],
+      reasonCodes: [limited ? "return_limited" : muscleActive ? "exercise_break" : "layoff_return", ...(!muscleActive ? ["layoff_volume"] : [])],
       signals
     });
   }
@@ -246,27 +259,39 @@ function startingRecommendation({ all, sessions, before, draftWeight, model, con
   const longGap = gapDays > config.longGapDays;
   const targetAt = (weight) => Math.round(capacityAt(openerCapacity, anchor + base, weight + base, model.curve) - config.targetRir);
 
-  // Strength returns faster than it was first built, so the climb back is
-  // quicker than normal progression but still has to be earned each time.
-  if (before && anchor < before.primaryWeight && !longGap) {
-    if (Number(opener.reps) >= config.repMin && Number(opener.rir) >= config.targetRir) {
-      let weight = anchor + Math.max(1, Math.floor((before.primaryWeight - anchor) / 2 / increment + 1e-9)) * increment;
-      weight = Math.min(weight, before.primaryWeight);
-      while (weight - increment > anchor && targetAt(weight) < config.repMin) weight -= increment;
-      const target = clamp(targetAt(weight), config.repMin - 1, config.repMax);
-      if (targetAt(weight) >= config.repMin - 1) {
-        return result(COACH_ACTIONS.INCREASE, confidence, {
-          weight,
-          reps: around(target, 1, config.repMax),
-          targetReps: target,
-          targetRir: config.targetRir,
-          reasonCodes: ["rebuild_after_layoff"],
-          signals: { ...signals, previousPeak: before.primaryWeight }
-        });
-      }
+  // Check the whole session, including failed back-off sets, before a rebound.
+  const recovered = Number(opener.reps) >= config.repMin && Number(opener.rir) >= config.targetRir &&
+    latest.sets.every(set => set.rir >= 1 && set.reps >= config.repMin - 1);
+  const plateauSession = sessions.at(-2);
+  if (!longGap && plateauSession && anchor < plateauSession.primaryWeight && isPlateau(sessions.slice(0, -1), config)) {
+    const old = plateauSession.primaryWeight;
+    if (!cautious && recovered && next <= old && targetAt(next) >= config.repMin) {
+      const target = clamp(targetAt(next), 1, config.repMax);
+      return result(COACH_ACTIONS.INCREASE, confidence, {
+        weight: next, reps: around(target, config.repMin, config.repMax), targetReps: target,
+        targetRir: config.targetRir, reasonCodes: ["plateau_return"], signals
+      });
     }
+    const fit = fitLoad({ reps: openerCapacity, weight: anchor, loss: 0, rir: config.targetRir, strict: true, model });
+    const target = Math.min(fit.reps, config.repMax);
+    return result(fit.weight < anchor ? COACH_ACTIONS.DECREASE : COACH_ACTIONS.HOLD, confidence, {
+      weight: fit.weight, reps: around(target, 1, config.repMax), targetReps: target,
+      targetRir: config.targetRir, reasonCodes: ["plateau_recheck"], signals
+    });
   }
 
+  // Rebuild one available step at a time, only after a successful return.
+  if (before && anchor < before.primaryWeight && !longGap && recovered && !cautious &&
+      next <= before.primaryWeight && targetAt(next) >= Math.max(1, config.repMin - 1)) {
+    const target = clamp(targetAt(next), 1, config.repMax);
+    return result(COACH_ACTIONS.INCREASE, confidence, {
+      weight: next, reps: around(target, 1, config.repMax), targetReps: target,
+      targetRir: config.targetRir, reasonCodes: ["rebuild_after_layoff"],
+      signals: { ...signals, previousPeak: before.primaryWeight }
+    });
+  }
+
+  const rebuilding = before && anchor < before.primaryWeight;
   const recentSameWeight = sessions.slice(-3).filter((session) => session.primaryWeight === anchor);
   const supporting = recentSameWeight.filter((session) => session.supportsIncrease).length;
   const newlyAdopted = sessions.length >= 2 && anchor > sessions.at(-2).primaryWeight && recentSameWeight.length === 1;
@@ -284,12 +309,12 @@ function startingRecommendation({ all, sessions, before, draftWeight, model, con
   }
 
   let bigStep = false;
-  if (supporting >= 2 && confidence.level !== "low" && !longGap && !newlyAdopted && !conflicting) {
-    const target = targetAt(anchor + increment);
-    if (target >= config.repMin - 1) {
+  if ((!rebuilding || recovered) && !cautious && latest.supportsIncrease && supporting >= 2 && confidence.level !== "low" && !longGap && !newlyAdopted && !conflicting) {
+    const target = next == null ? -Infinity : targetAt(next);
+    if (target >= Math.max(1, config.repMin - 1)) {
       const reps = clamp(target, config.repMin, config.repMax);
       return result(COACH_ACTIONS.INCREASE, confidence, {
-        weight: anchor + increment,
+        weight: next,
         reps: around(reps, config.repMin, config.repMax),
         targetReps: reps,
         targetRir: target < config.repMin ? { min: 1, max: 2 } : config.targetRir,
@@ -300,40 +325,25 @@ function startingRecommendation({ all, sessions, before, draftWeight, model, con
     bigStep = true;
   }
 
-  if (!longGap && !bigStep && isPlateau(sessions, config)) {
-    let weight = anchor;
-    while (weight - increment >= minWeight && targetAt(weight) < config.repMax && (weight + base) / (anchor + base) > 0.88) weight -= increment;
-    if (weight < anchor && targetAt(weight) > config.repMin) {
+  if (!cautious && !longGap && !bigStep && isPlateau(sessions, config)) {
+    const weight = adjacentLoad(anchor, -1, model);
+    if (weight != null && (weight + base) >= (anchor + base) * 0.88 && targetAt(weight) > config.repMin) {
       const target = Math.min(config.repMax, targetAt(weight));
       return result(COACH_ACTIONS.DECREASE, confidence, {
-        weight,
-        reps: around(target, config.repMin, config.repMax),
-        targetReps: target,
-        targetRir: config.targetRir,
-        reasonCodes: ["plateau_variation"],
+        weight, reps: around(target, config.repMin, config.repMax), targetReps: target,
+        targetRir: config.targetRir, reasonCodes: ["plateau_variation"],
         signals: { ...signals, plateauSessions: config.plateauSessions }
       });
     }
   }
 
-  const plateauSession = sessions.at(-2);
-  if (!longGap && plateauSession && anchor < plateauSession.primaryWeight && isPlateau(sessions.slice(0, -1), config)) {
-    const target = clamp(capacity(plateauSession.opener) - config.targetRir, 1, repCeiling);
-    return result(COACH_ACTIONS.INCREASE, confidence, {
-      weight: plateauSession.primaryWeight,
-      reps: around(target, 1, repCeiling),
-      targetReps: target,
-      targetRir: config.targetRir,
-      reasonCodes: ["plateau_return"],
-      signals
-    });
-  }
-
   // Double progression: beat the first set at this weight by one repetition,
   // unless it was already close to failure.
-  const ceiling = bigStep ? Math.max(repCeiling, config.repMax + 5) : repCeiling;
+  const ceiling = bigStep ? Math.max(repCeiling, Math.min(30, config.repMax * 2)) : repCeiling;
+  const atLimit = bigStep && opener.reps >= ceiling;
+  const allowExtra = !longGap && !cautious && !atLimit;
   const goal = clamp(
-    Number(opener.rir) >= config.targetRir ? Number(opener.reps) + (longGap ? 0 : 1) : openerCapacity - 1,
+    Number(opener.rir) >= config.targetRir ? Number(opener.reps) + (allowExtra ? 1 : 0) : openerCapacity - 1,
     1,
     ceiling
   );
@@ -343,26 +353,29 @@ function startingRecommendation({ all, sessions, before, draftWeight, model, con
     targetReps: goal,
     targetRir: openerCapacity - goal >= config.targetRir ? config.targetRir : { min: 1, max: 2 },
     reasonCodes: [
-      bigStep ? "big_step_add_reps" : newlyAdopted ? "consolidate_new_weight" : longGap ? "long_gap_hold" : all.length === 1 ? "limited_history_hold" : "history_hold"
+      atLimit ? "equipment_limit" : bigStep ? "big_step_add_reps" : newlyAdopted ? "consolidate_new_weight" : longGap ? "long_gap_hold" : all.length === 1 ? "limited_history_hold" : "history_hold"
     ],
     signals
   });
 }
 
-export function recommendNextSet(input) {
+function calculate(input) {
   const config = { ...DEFAULT_COACH_CONFIG, ...(input.config || {}) };
   config.repMin = Math.max(1, Math.round(Number(config.repMin) || DEFAULT_COACH_CONFIG.repMin));
   config.repMax = Math.max(config.repMin, Math.round(Number(config.repMax) || DEFAULT_COACH_CONFIG.repMax));
   const increment = Math.max(0.25, Number(input.increment) || 1);
   const base = input.bodyweight ? NOMINAL_BODY_LOAD : 0;
   // Without external load, repetitions are the only thing that can grow.
+  const availableWeights = base ? [] : weightList(input.availableWeights).filter(w => w >= (input.minWeight || 0));
   const model = {
+    availableWeights,
+    priorWork: input.priorWork || 0,
     base,
     increment,
     config,
     repCeiling: base ? 50 : config.repMax,
     // Nothing lighter than the empty bar can be loaded.
-    minWeight: base ? 0 : Math.max(increment, Number(input.minWeight) || 0)
+    minWeight: base ? 0 : availableWeights[0] ?? Math.max(0.01, Number(input.minWeight) || 0)
   };
   const now = Number(input.now) || Date.now();
   const all = (input.historicalSessions || [])
@@ -384,6 +397,18 @@ export function recommendNextSet(input) {
   const conflicting = sessions.slice(-3).some((session) => session.supportsIncrease) && sessions.slice(-3).some((session) => session.tooHeavy);
   const outlierRir = currentSets.some((set) => Number(set.rir) >= 6 && Number(set.reps) < config.repMax - 1);
   const confidence = confidenceFor(recent, currentSets, now, { conflicting, outlierRir });
+
+  const reference = Number(currentSets.at(-1)?.weight ?? all.at(-1)?.primaryWeight ?? input.draftWeight);
+  const unavailable = weight => weight < model.minWeight || (input.availableWeights?.length && !availableWeights.includes(weight));
+  if (!base && reference > 0 && unavailable(reference)) {
+    if (!currentSets.length && input.draftWeight > 0 && !unavailable(input.draftWeight)) {
+      return result(COACH_ACTIONS.HOLD, confidence, {
+        weight: input.draftWeight, reps: { min: config.repMin, max: config.repMax },
+        targetReps: config.repMin, targetRir: config.returnRir, reasonCodes: ["equipment_changed"]
+      });
+    }
+    return result(COACH_ACTIONS.INSUFFICIENT, confidence, { reasonCodes: ["check_equipment"] });
+  }
 
   if (!currentSets.length) {
     return startingRecommendation({ all, sessions, before, draftWeight: input.draftWeight, model, confidence, now, conflicting, muscleActive: Boolean(input.muscleActive) });
@@ -439,8 +464,8 @@ export function recommendNextSet(input) {
   const alreadyIncreasedToday = currentSets.some((set) => Number(set.weight) > Number(currentSets[0].weight));
   const clearlyEasy = Number(latest.reps) >= config.repMax - 1 && latestRir >= 4;
   const highRepOnly = Number(latest.reps) + latestRir > config.repMax + 4 && sessions.length < 3;
-  if (!base && !returning && currentSets.length <= 2 && !alreadyIncreasedToday && clearlyEasy && !highRepOnly && confidence.level !== "low" && !outlierRir) {
-    const heavier = latestWeight + increment;
+  const heavier = adjacentLoad(latestWeight, 1, model);
+  if (heavier != null && model.priorWork < 2 && !base && !returning && (!lastDate || now - lastDate <= config.longGapDays * DAY_MS) && currentSets.length <= 2 && !alreadyIncreasedToday && clearlyEasy && !highRepOnly && confidence.level !== "low" && !outlierRir) {
     const target = Math.round(capacityAt(latestCapacity, latestWeight, heavier, model.curve) - loss - config.targetRir);
     if (target >= config.repMin) {
       const reps = Math.min(target, config.repMax);
@@ -459,7 +484,7 @@ export function recommendNextSet(input) {
   const aboveUsual = currentSets.length === 1 && versusUsual != null && versusUsual > 1.05;
   // Growth improves closer to failure while strength does not, so only the last
   // usual set of a hypertrophy or endurance range goes one repetition further.
-  const finalSet = sessions.length >= 2 && !returning && !belowUsual && config.repMax > 6 && config.targetRir > config.finalSetRir &&
+  const finalSet = model.priorWork < 2 && sessions.length >= 2 && !returning && !belowUsual && config.repMax > 6 && config.targetRir > config.finalSetRir &&
     currentSets.length >= 1 && currentSets.length + 1 === Math.round(typicalSetCount) && latestRir >= 1 &&
     now - lastDate <= config.longGapDays * DAY_MS;
   const rir = returning ? config.returnRir : finalSet ? config.finalSetRir : config.targetRir;
@@ -471,6 +496,9 @@ export function recommendNextSet(input) {
     strict: latestRir === 0 || belowUsual || returning,
     model
   });
+  if (fit.weight === latestWeight && latestCapacity - loss < fit.rir + 0.5) {
+    return result(COACH_ACTIONS.FINISH, confidence, { reasonCodes: ["no_reserve"], signals });
+  }
   const target = Math.min(fit.reps, model.repCeiling);
   const lighter = fit.weight < latestWeight;
   const action = !lighter ? COACH_ACTIONS.HOLD : currentSets.length === 1 ? COACH_ACTIONS.DECREASE : COACH_ACTIONS.BACK_OFF;
@@ -498,6 +526,22 @@ export function recommendNextSet(input) {
   });
 }
 
+export function recommendNextSet(input) {
+  const advice = calculate(input);
+  if (input.priorWork >= 2 && advice.weight != null) {
+    advice.reasonCodes.unshift("prior_work");
+    if (input.historicalSessions?.length && !input.currentSets?.length && advice.action === COACH_ACTIONS.HOLD &&
+        !advice.reasonCodes.some(code => ["return_limited", "exercise_break", "layoff_return", "equipment_changed"].includes(code))) {
+      const target = Math.max(1, advice.targetReps - 1);
+      advice.targetReps = target;
+      advice.reps = around(target, 1, target);
+      advice.targetRir = 2;
+      advice.reasonCodes = advice.reasonCodes.filter(code => !["history_hold", "limited_history_hold"].includes(code));
+    }
+  }
+  return advice;
+}
+
 // Rest since the last set against the usual rest in this exercise.
 export function restAdvice({ historicalSessions = [], currentSets = [], config = {}, now }) {
   const last = currentSets.at(-1);
@@ -514,16 +558,37 @@ export function restAdvice({ historicalSessions = [], currentSets = [], config =
 }
 
 // A short ramp to the working weight, limited to loads the equipment allows.
-export function warmupPlan(workWeight, increment, barWeight = 0) {
+export function warmupPlan(workWeight, increment, barWeight = 0, availableWeights = []) {
   if (!(workWeight > 0) || !(increment > 0)) return [];
   const steps = [];
   const add = (weight, reps) => {
     const rounded = Math.round(weight * 100) / 100;
     if (rounded > 0 && rounded >= barWeight && rounded < workWeight * 0.92 && rounded > (steps.at(-1)?.weight || 0)) steps.push({ weight: rounded, reps });
   };
-  if (barWeight > 0) add(barWeight, 10);
+  if (barWeight > 0 && (!availableWeights.length || availableWeights.includes(barWeight))) add(barWeight, 10);
   [[0.5, 8], [0.7, 5], [0.85, 2]].forEach(([share, reps]) => {
-    add(barWeight + Math.floor((workWeight * share - barWeight) / increment + 1e-9) * increment, reps);
+    if (availableWeights.length) {
+      const load = availableWeights.findLast(w => w <= workWeight * share && w >= barWeight);
+      if (load) add(load, reps);
+    } else add(barWeight + Math.floor((workWeight * share - barWeight) / increment + 1e-9) * increment, reps);
   });
   return steps;
+}
+
+// Compare like with like. Prefer actual repetitions at a shared working weight
+// when high-rep work has no reliable estimated maximum.
+export function progressWindow(sessions, now = Date.now()) {
+  const block = 28 * DAY_MS;
+  const recent = sessions.filter(s => s.date <= now && s.date > now - 2 * block && s.firstWork);
+  const split = rows => [rows.filter(s => s.date <= now - block), rows.filter(s => s.date > now - block)];
+  const weights = [...new Set(recent.map(s => s.firstWork.weight))].reverse();
+  const shared = weights.find(w => split(recent.filter(s => s.firstWork.weight === w)).every(group => group.length >= 2));
+  const rows = shared != null ? recent.filter(s => s.firstWork.weight === shared) : recent.filter(s => s.bestSessionE1RM > 0);
+  const groups = split(rows);
+  if (groups.some(group => group.length < 2)) return {};
+  const [before, after] = groups.map(group => median(group.map(s => shared != null ? s.firstWork.reps : s.bestSessionE1RM)));
+  const change = (after - before) / before;
+  const reason = change > 0.02 ? "up" : change < -0.02 ? "down" : "steady";
+  const hard = groups[1].filter(s => s.firstWork.reserve <= 1).length >= groups[1].length / 2;
+  return { before, after, shared, reason, hard };
 }

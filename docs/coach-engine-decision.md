@@ -169,3 +169,14 @@ The user asked for a check against newer sources. Only abstracts and summaries w
 **Exercise break.** If the main muscle was trained by other exercises on at least four days of the last 42, a long gap in one exercise is treated as an unfamiliar movement: 90% load, 2-3 RIR, no two-set limit. The threshold is a heuristic.
 
 **Prefilled numbers.** After a layoff the form used to offer the old working weight unless the coach was opened. It now starts from the reduced load and says why.
+
+## 2.4 update
+
+These are application heuristics. The journal cannot measure readiness, know the actual equipment in a gym or determine the cause of a plateau.
+
+- Store logged totals, including a bar or both dumbbells. An empty bar field means the mass is unknown. For legacy French presses the previous automatic 20 kg becomes unknown on the v10 migration. A known custom mass is preserved. An available-weight list takes precedence over the uniform increment for progression, back-offs, warm-ups and the +/- buttons. The list excludes bodyweight work.
+- Only a supplied per-hand increment from before v8 gets doubled. A paired step of 8 kg from v8–9 is ambiguous. Show a review hint until confirmed or superseded by evidence of smaller increments. New manual steps override inference.
+- New isolation lifts start at 10–15, raises and reverse flies at 12–20, other lifts at 8–12. Preserve existing ranges except unused legacy 8–12 defaults. The range is configurable per exercise.
+- Require the latest session to confirm progress. A coarse jump can extend the usual repetition ceiling up to twice the upper target, capped at 30 for conventional ranges. At the limit suggest smaller equipment steps. Plateau variation is one available step down within 12%. Ordinary back-offs stay within 15%. Recheck all sets before returning after a lighter day or rebuilding one step after a long break.
+- Direct and assisting sets from other exercises in the preceding three hours count as 1 and 0.5. Compare against the usual order of the last three recent sessions. An excess of two equivalent sets blocks automatic increases and trims an ordinary opener. Split deltoids by movement, preserving explicit overrides.
+- Compare medians in consecutive four-week windows, requiring two comparable days per window. Prefer first-set repetitions at a shared weight, falling back to valid estimated maxima. Treat changes within 2% as stable.

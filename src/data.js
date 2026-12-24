@@ -1,7 +1,8 @@
 import { defaultWeightIncrement } from "./coach/context.js";
 import { MUSCLES } from "./muscles.js";
+import { defaultRange, weightList } from "./coach/equipment.js";
 
-export const DATA_VERSION = 9;
+export const DATA_VERSION = 10;
 
 export function uid() {
   return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -41,6 +42,7 @@ export function migrateState(input, { language = "ru" } = {}) {
   migrated.settings.favoriteExerciseIds = Array.isArray(migrated.settings.favoriteExerciseIds) ? migrated.settings.favoriteExerciseIds : [];
   migrated.settings.restTimerSeconds = Math.max(15, Math.min(600, Number(migrated.settings.restTimerSeconds) || 90));
   migrated.dayNotes = input.dayNotes && typeof input.dayNotes === "object" ? input.dayNotes : {};
+  const trained = new Set((input.sets || []).filter(s => s && !s.warmup).map(s => s.exerciseId));
   migrated.exercises = (input.exercises || []).filter((exercise) => exercise && typeof exercise === "object").map((exercise) => {
     const name = exercise.name === "Гребля 3000 м" ? "Гребля" : exercise.name || "Упражнение";
     const equipmentType = exercise.equipmentType || "other";
@@ -50,9 +52,22 @@ export function migrateState(input, { language = "ru" } = {}) {
     let weightIncrement = Math.max(0.25, Number(exercise.weightIncrement) || defaultWeightIncrement(equipmentType, dumbbellCount));
     // Before v8 dumbbell entries represented one hand. Paired exercises now use
     // total external load, so both the historical load and its step scale by two.
-    if (previousDataVersion < 8 && equipmentType === "dumbbell" && dumbbellCount === 2) {
+    if (previousDataVersion < 8 && Number(exercise.weightIncrement) > 0 && equipmentType === "dumbbell" && dumbbellCount === 2) {
       weightIncrement *= 2;
     }
+    // v8–9 could double an already paired default to 8. When the journal
+    // has no evidence either way, preserve the saved step and flag it for review.
+    const reviewStep = (exercise.reviewStep || (previousDataVersion >= 8 && previousDataVersion < 10)) &&
+      equipmentType === "dumbbell" && dumbbellCount === 2 && weightIncrement === 8;
+    const french = /француз|skull crusher|french press/i.test(name);
+    const oldDefault = previousDataVersion < 10 && !trained.has(exercise.id) &&
+      exercise.coachRepMin === 8 && exercise.coachRepMax === 12;
+    const [low, high] = defaultRange(name);
+    const repMin = oldDefault ? low : Math.max(1, Math.round(Number(exercise.coachRepMin) || low));
+    const repMax = oldDefault ? high : Math.max(repMin, Math.round(Number(exercise.coachRepMax) || high));
+    const bar = exercise.barWeight;
+    const unknownBar = bar === null || bar === "" || (french && (bar == null || (previousDataVersion < 10 && Number(bar) === 20)));
+    const loads = weightList(exercise.availableWeights);
     return {
       id: exercise.id || uid(),
       name,
@@ -60,17 +75,17 @@ export function migrateState(input, { language = "ru" } = {}) {
       equipmentType,
       dumbbellCount,
       barWeight: ["barbell", "smith"].includes(equipmentType)
-        ? exercise.barWeight != null && Number.isFinite(Number(exercise.barWeight)) ? Math.max(0, Number(exercise.barWeight)) : 20
+        ? unknownBar ? null : Number.isFinite(Number(bar)) ? Math.max(0, Number(bar)) : 20
         : 0,
       icon: exercise.icon || "🏋️",
       image: exercise.image || "",
       ...(exercise.image && exercise.useCustomImage === true ? { useCustomImage: true } : {}),
       weightIncrement,
-      coachRepMin: Math.max(1, Math.round(Number(exercise.coachRepMin) || 8)),
-      coachRepMax: Math.max(
-        Math.max(1, Math.round(Number(exercise.coachRepMin) || 8)),
-        Math.round(Number(exercise.coachRepMax) || 12)
-      ),
+      ...(reviewStep ? { reviewStep: true } : {}),
+      ...(loads.length ? { availableWeights: loads } : {}),
+      ...(exercise.fixedIncrement === true ? { fixedIncrement: true } : {}),
+      coachRepMin: repMin,
+      coachRepMax: repMax,
       // Only present when chosen by hand; otherwise the name decides.
       ...(MUSCLES.includes(exercise.muscle) ? { muscle: exercise.muscle } : {}),
       createdAt: exercise.createdAt || Date.now()
