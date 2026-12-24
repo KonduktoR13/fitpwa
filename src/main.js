@@ -125,6 +125,9 @@ const artworkByName = new Map(seedExercises.map(([name, , , , artwork]) => [
   name.toLowerCase().replaceAll("ё", "е"), artwork
 ]));
 
+// Match existing custom entries without adding duplicates to the default list.
+artworkByName.set("жим гантелей лежа 30°", "incline-press");
+
 let deferredInstallPrompt = null;
 let storageFailed = false;
 let recoveredBadData = false;
@@ -659,7 +662,7 @@ function suggestedDraftSet(exerciseId, fallback = {}) {
 }
 
 function iconHtml(exercise) {
-  const artwork = artworkByName.get(exercise.name.trim().toLowerCase().replaceAll("ё", "е"));
+  const artwork = artworkByName.get(exercise.name.trim().toLowerCase().replaceAll("ё", "е").replace(/\s+/g, " ").replace(" °", "°"));
   if (artwork && !exercise.useCustomImage) {
     return `<img class="exercise-art" src="./exercises/${artwork}.webp" alt="" />`;
   }
