@@ -26,3 +26,10 @@ export function defaultRange(name = "") {
   if (/француз|трицеп|бицеп|кроссовер|сгибани.*ног|разгибани.*ног|протяж|тяга.*подбород/i.test(name)) return [10, 15];
   return [8, 12];
 }
+
+// Resolve the load on one side without assuming a mass for an unknown bar.
+// Work in hundredths of kg first so a half step (e.g. 3.875 kg) stays exact.
+export function platesPerSide(total, barWeight, platesOnly = false) {
+  if (!Number.isFinite(total) || total < 0 || (!platesOnly && barWeight == null)) return null;
+  return (Math.round(total * 100) - (platesOnly ? 0 : Math.round(barWeight * 100))) / 200;
+}

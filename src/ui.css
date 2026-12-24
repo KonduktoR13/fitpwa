@@ -399,3 +399,26 @@ button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 .exercise-form .form-grid > label:first-child { grid-column: 1 / -1; }
 .pg-single { padding: 26px 8px; text-align: center; font-size: 0.86rem; }
 .pg-single strong { display: block; margin-bottom: 6px; color: var(--text); font-size: 1.05rem; }
+
+.load-mode {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--surface-2);
+  border-radius: 12px;
+}
+.load-mode button {
+  flex: 1;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: .85rem;
+  padding: 6px;
+  min-height: 40px;
+}
+.load-mode button[aria-pressed="true"] {
+  color: var(--gold);
+  border-color: var(--primary);
+  background: var(--surface);
+}

@@ -2,7 +2,7 @@ import { defaultWeightIncrement } from "./coach/context.js";
 import { MUSCLES } from "./muscles.js";
 import { defaultRange, weightList } from "./coach/equipment.js";
 
-export const DATA_VERSION = 10;
+export const DATA_VERSION = 11;
 
 export function uid() {
   return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -82,6 +82,7 @@ export function migrateState(input, { language = "ru" } = {}) {
       ...(exercise.image && exercise.useCustomImage === true ? { useCustomImage: true } : {}),
       weightIncrement,
       ...(reviewStep ? { reviewStep: true } : {}),
+      ...(unknownBar && ["barbell", "smith"].includes(equipmentType) && exercise.platesOnly === true ? { platesOnly: true } : {}),
       ...(loads.length ? { availableWeights: loads } : {}),
       ...(exercise.fixedIncrement === true ? { fixedIncrement: true } : {}),
       coachRepMin: repMin,
@@ -144,6 +145,7 @@ export function migrateState(input, { language = "ru" } = {}) {
         type: "strength",
         exerciseId: set.exerciseId,
         weight: Number(set.weight) * legacyPairMultiplier,
+        ...(set.platesOnly === true ? { platesOnly: true } : {}),
         reps: Number(set.reps),
         // A warm-up may be saved without RIR; keep it unknown instead of "0, to failure".
         reserve: set.warmup && set.reserve == null && set.effort == null

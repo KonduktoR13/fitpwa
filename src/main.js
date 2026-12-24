@@ -2,7 +2,7 @@ import { catalogItem, normalizeName, updateCatalog } from "./catalog.js";
 import "./styles.css";
 import "./ui.css";
 import { estonianPhrases } from "./i18n.js";
-import { parseWeights, adjacentLoad, defaultRange } from "./coach/equipment.js";
+import { platesPerSide, parseWeights, adjacentLoad, defaultRange } from "./coach/equipment.js";
 import { progressWindow, recommendNextSet, restAdvice, warmupPlan } from "./coach/engine.js";
 import { buildCoachContext, COACH_GOALS, coachGoal, coachSupported, defaultWeightIncrement, exerciseCoachDefaults } from "./coach/context.js";
 import { formatCoachRecommendation } from "./coach/messages.js";
@@ -377,13 +377,18 @@ function isEllipticalExercise(exercise) {
 function strengthWeightHint(exercise, weight) {
   if (["barbell", "smith"].includes(exercise?.equipmentType)) {
     const total = Number(String(weight || "").replace(",", "."));
-    if (exercise.barWeight == null) return tr("Общий вес с грифом. Массу грифа можно указать в «Править».", "Koguraskus koos kangiga. Kangi massi saab määrata muutmisvaates.");
-    const barWeight = Math.max(0, Number(exercise.barWeight) || 0);
+    const side = platesPerSide(total, exercise.barWeight, exercise.platesOnly);
+    if (exercise.platesOnly) {
+      if (!(total > 0)) return tr("Введите сумму блинов с обеих сторон без грифа.", "Sisesta mõlema poole ketaste summa ilma kangita.");
+      const kg = String(side).replace(".", ",");
+      return tr(`По ${kg} кг на сторону · без грифа`, `Kummalgi poolel ${kg} kg · ilma kangita`);
+    }
+    const barWeight = exercise.barWeight;
+    if (barWeight == null) return tr("Для расчёта на сторону укажите вес грифа в «Править» или выберите «Только блины».", "Ühe poole arvutamiseks määra kangi mass või vali „Ainult kettad“.");
     if (!Number.isFinite(total) || total <= 0) return `Введите общий вес · гриф ${formatLoad(barWeight)} кг`;
-    const platesPerSide = (total - barWeight) / 2;
-    if (platesPerSide < 0) return `Общий вес меньше веса грифа ${formatLoad(barWeight)} кг`;
-    if (platesPerSide === 0) return `Пустой гриф: ${formatLoad(barWeight)} кг`;
-    return `Блины на сторону: ${formatLoad(platesPerSide)} кг · гриф ${formatLoad(barWeight)} кг`;
+    if (side < 0) return `Общий вес меньше веса грифа ${formatLoad(barWeight)} кг`;
+    if (side === 0) return `Пустой гриф: ${formatLoad(barWeight)} кг`;
+    return `Блины на сторону: ${String(side).replace(".", ",")} кг · гриф ${formatLoad(barWeight)} кг`;
   }
   if (exercise?.equipmentType !== "dumbbell") return "";
   const step = exerciseCoachDefaults(exercise, setsForExercise(exercise.id)).increment;
@@ -448,6 +453,11 @@ function rowingSplit500(setOrSession) {
   const durationSec = cardioDurationSec(setOrSession);
   const distanceM = cardioDistanceM(setOrSession);
   return durationSec > 0 && distanceM > 0 ? durationSec * 500 / distanceM : null;
+}
+
+function comparableSets(exerciseId) {
+  const exercise = state.exercises.find(item => item.id === exerciseId);
+  return setsForExercise(exerciseId).filter(set => Boolean(set.platesOnly) === Boolean(exercise?.platesOnly));
 }
 
 function setsForExercise(exerciseId) {
@@ -554,7 +564,7 @@ function sessionMetrics(items) {
 }
 
 function progressForExercise(exerciseId) {
-  return groupSetsByWorkout(setsForExercise(exerciseId))
+  return groupSetsByWorkout(comparableSets(exerciseId))
     .map(sessionMetrics)
     .filter((session) => session.type === "cardio" || session.workCount > 0);
 }
@@ -602,12 +612,13 @@ function daySummary(items) {
 function exerciseGroupsForDay(items) {
   const groups = new Map();
   items.forEach((set) => {
-    if (!groups.has(set.exerciseId)) groups.set(set.exerciseId, []);
-    groups.get(set.exerciseId).push(set);
+    const key = JSON.stringify([set.exerciseId, Boolean(set.platesOnly)]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(set);
   });
-  return [...groups.entries()].map(([exerciseId, sets]) => ({
-    exerciseId,
-    exercise: state.exercises.find((item) => item.id === exerciseId),
+  return [...groups.values()].map(sets => ({
+    exerciseId: sets[0].exerciseId,
+    exercise: state.exercises.find((item) => item.id === sets[0].exerciseId),
     sets: sets.sort((a, b) => a.createdAt - b.createdAt),
     metrics: sessionMetrics(sets)
   }));
@@ -615,7 +626,7 @@ function exerciseGroupsForDay(items) {
 
 function previousWorkoutSets(exerciseId, beforeTs = Date.now()) {
   const day = dayKey(beforeTs);
-  return groupSetsByWorkout(setsForExercise(exerciseId).filter((set) => dayKey(set.createdAt) < day)).at(-1) || [];
+  return groupSetsByWorkout(comparableSets(exerciseId).filter((set) => dayKey(set.createdAt) < day)).at(-1) || [];
 }
 
 function strengthSetsOn(exerciseId, day, warmup) {
@@ -623,9 +634,8 @@ function strengthSetsOn(exerciseId, day, warmup) {
 }
 
 function todayStrengthSets(exerciseId, warmup = null) {
-  return state.sets
+  return comparableSets(exerciseId)
     .filter((set) => (
-      set.exerciseId === exerciseId &&
       !isCardioSet(set) &&
       dayKey(set.createdAt) === dayKey(Date.now()) &&
       (warmup == null || Boolean(set.warmup) === warmup)
@@ -1019,12 +1029,14 @@ function renderNoteField(note, placeholder) {
 
 function renderStrengthEntry(exercise, editingSet) {
   const values = editingSet ? editDraft : { ...draftSet, note: draftNote };
+  if (editingSet) exercise = { ...exercise, platesOnly: Boolean(editingSet.platesOnly) };
+  const showLoadMode = !editingSet && exercise.barWeight == null && ["barbell", "smith"].includes(exercise.equipmentType);
   const invalid = validateStrengthDraft(values, exercise);
   const weightIncrement = exerciseCoachDefaults(exercise, setsForExercise(exercise.id)).increment;
   const day = editingSet ? dayKey(editingSet.createdAt) : dayKey(Date.now());
   const selectedRir = values.reserve === "" || values.reserve == null ? "" : Number(values.reserve);
   const pairedDumbbells = exercise.equipmentType === "dumbbell" && exerciseDumbbellCount(exercise) === 2;
-  const weightLabel = pairedDumbbells ? "Общий вес"
+  const weightLabel = exercise.platesOnly ? tr("Блины всего", "Kettad kokku") : pairedDumbbells ? "Общий вес"
     : exercise.equipmentType === "dumbbell" ? "Вес гантели"
       : exercise.equipmentType === "bodyweight" ? tr("Доп. вес", "Lisaraskus") : "Вес";
   const hint = strengthWeightHint(exercise, values.weight);
@@ -1043,6 +1055,10 @@ function renderStrengthEntry(exercise, editingSet) {
         <label class="number-control"><span>${weightLabel} <small>кг</small></span><div><button type="button" data-step-field="weight" data-delta="-${weightIncrement}" aria-label="${tr("Уменьшить вес", "Vähenda raskust")}">−</button><input inputmode="${nativeKeyboard ? "decimal" : "none"}" name="weight" value="${esc(values.weight)}" placeholder="—" ${nativeKeyboard ? "" : "readonly"} data-set-field="weight" class="${keypadOpen && activeSetField === "weight" ? "active" : ""}" /><button type="button" data-step-field="weight" data-delta="${weightIncrement}" aria-label="${tr("Увеличить вес", "Suurenda raskust")}">+</button></div></label>
         <label class="number-control"><span>Повторы</span><div><button type="button" data-step-field="reps" data-delta="-1" aria-label="${tr("Меньше повторов", "Vähem kordusi")}">−</button><input inputmode="${nativeKeyboard ? "numeric" : "none"}" name="reps" value="${esc(values.reps)}" placeholder="8" ${nativeKeyboard ? "" : "readonly"} data-set-field="reps" class="${keypadOpen && activeSetField === "reps" ? "active" : ""}" /><button type="button" data-step-field="reps" data-delta="1" aria-label="${tr("Больше повторов", "Rohkem kordusi")}">+</button></div></label>
       </div>
+      ${showLoadMode ? `<div class="load-mode" role="group" aria-label="${tr("Что входит в вес", "Raskuse arvestus")}">
+        <button type="button" data-action="load-mode" data-mode="total" aria-pressed="${!exercise.platesOnly}">${tr("С грифом", "Koos kangiga")}</button>
+        <button type="button" data-action="load-mode" data-mode="plates" aria-pressed="${Boolean(exercise.platesOnly)}">${tr("Только блины", "Ainult kettad")}</button>
+      </div>` : ""}
       ${hint ? `<small class="strength-weight-hint equipment-hint">${hint}</small>` : ""}
       ${comeback && !comeback.reasonCodes.includes("return_limited") && Number(values.weight) === comeback.weight ? `<small class="strength-weight-hint">${tr(`Перерыв ${comeback.signals.gapDays} дн., поэтому начинаем легче.`, `Paus ${comeback.signals.gapDays} päeva, seega alustame kergemalt.`)}</small>` : ""}
       ${keypadOpen ? renderKeypad() : ""}
@@ -1081,7 +1097,7 @@ function renderPreviousStrip(exerciseId, values, editingSet) {
   const warmup = Boolean(values.warmup);
   const reference = editingSet ? editingSet.createdAt : Date.now();
   const previous = previousWorkoutSets(exerciseId, reference).filter((set) => !isCardioSet(set) && Boolean(set.warmup) === warmup);
-  if (!previous.length) return "";
+  if (!previous.length || (editingSet && Boolean(editingSet.platesOnly) !== Boolean(previous[0].platesOnly))) return "";
   const index = editingSet
     ? strengthSetsOn(exerciseId, dayKey(reference), warmup).findIndex((set) => set.id === editingSet.id)
     : todayStrengthSets(exerciseId, warmup).length;
@@ -1146,7 +1162,7 @@ function renderDaySets(exerciseId, day, editing) {
   const all = setsForExercise(exerciseId);
   const sets = all.filter((set) => !isCardioSet(set) && dayKey(set.createdAt) === day);
   if (!sets.length) return "";
-  const verdict = assessSession(sets, all);
+  const verdict = sets.some(s => Boolean(s.platesOnly) !== Boolean(sets[0].platesOnly)) ? null : assessSession(sets, all);
   const ratio = verdict?.previousVolume ? verdict.volume / verdict.previousVolume : null;
   return `<section class="today-workout-sets">
     <div class="today-workout-head"><strong>${editing && day !== dayKey(Date.now()) ? formatDate(sets[0].createdAt) : "Сегодня"}</strong>${renderVerdict(verdict)}</div>
@@ -1164,7 +1180,7 @@ function renderDaySetRow(set, index, exerciseSets) {
     <button type="button" class="workout-set-row ${set.warmup ? "warmup" : ""} ${set.id === lastTouchedSetId ? "just-saved" : ""} ${set.id === editingSetId ? "is-editing" : ""}" data-action="edit-set" data-id="${set.id}" aria-label="${tr("Редактировать подход", "Muuda seeriat")} ${index + 1}">
       <span class="set-index">${index + 1}</span>
       <strong>${formatLoad(set.weight)} × ${set.reps}</strong>
-      <span class="set-kind">${set.warmup ? tr("разминка", "soojendus") : `RIR ${reserveValue(set)}`}${set.note ? " · ✎" : ""}</span>
+      <span class="set-kind">${set.platesOnly ? tr("блины · ", "kettad · ") : ""}${set.warmup ? tr("разминка", "soojendus") : `RIR ${reserveValue(set)}`}${set.note ? " · ✎" : ""}</span>
       ${assessmentBadge(assessSet(set, exerciseSets)) || `<span></span>`}
       <span class="edit-glyph" aria-hidden="true">›</span>
     </button>
@@ -1311,7 +1327,7 @@ function renderSetRow(set) {
     <button type="button" class="workout-set-row history-set ${set.warmup ? "warmup" : ""} ${set.id === lastTouchedSetId ? "just-saved" : ""}" data-action="edit-set" data-id="${set.id}">
       <span class="set-index">${time}</span>
       <strong>${cardio ? formatDuration(cardioDurationSec(set)) : `${formatLoad(set.weight)} × ${set.reps}`}</strong>
-      <span class="set-kind">${details}${set.note ? ` · <bdi data-user>${esc(set.note)}</bdi>` : ""}</span>
+      <span class="set-kind">${set.platesOnly ? tr("блины · ", "kettad · ") : ""}${details}${set.note ? ` · <bdi data-user>${esc(set.note)}</bdi>` : ""}</span>
       ${cardio ? "<span></span>" : assessmentBadge(assessSet(set, setsForExercise(set.exerciseId))) || "<span></span>"}
       <span class="edit-glyph" aria-hidden="true">›</span>
     </button>
@@ -1357,10 +1373,10 @@ function renderCoachSheet() {
   const setText = (weight, reps) => bodyweight && !weight ? `${reps} ${view.copy.repsOnly}` : `${formatLoad(weight)} × ${reps}`;
   const rest = canApply ? restAdvice(coachContext) : null;
   const recordReps = canApply && ["hold", "increase"].includes(recommendation.action) && !recommendation.reasonCodes.some((code) => ["return_day", "layoff_return", "return_limited", "prior_work", "exercise_break", "equipment_changed", "plateau_recheck"].includes(code))
-    ? recordTarget(recommendation.weight, recommendation.targetReps, setsForExercise(exercise.id)) : null;
+    ? recordTarget(recommendation.weight, recommendation.targetReps, comparableSets(exercise.id)) : null;
   const started = todayStrengthSets(exercise.id).length > 0;
   const unknownBar = ["barbell", "smith"].includes(exercise.equipmentType) && exercise.barWeight == null;
-  const warmups = canApply && !started && !bodyweight && (!unknownBar || exercise.availableWeights?.length)
+  const warmups = canApply && !started && !bodyweight && !exercise.platesOnly && (!unknownBar || exercise.availableWeights?.length)
     ? warmupPlan(recommendation.weight, coachContext.increment, ["barbell", "smith"].includes(exercise.equipmentType) ? exercise.barWeight ?? 0 : 0, exercise.availableWeights)
     : [];
   const hint = canApply ? strengthWeightHint(exercise, recommendation.weight) : "";
@@ -1458,7 +1474,8 @@ function updateStrengthWeightHint(form) {
   const hint = form?.querySelector(".equipment-hint");
   if (!hint) return;
   const exercise = state.exercises.find((item) => item.id === form.dataset.id);
-  hint.textContent = localizeText(strengthWeightHint(exercise, form.elements.weight?.value));
+  const editing = editingSetId && state.sets.find(item => item.id === editingSetId);
+  hint.textContent = localizeText(strengthWeightHint(editing ? { ...exercise, platesOnly: Boolean(editing.platesOnly) } : exercise, form.elements.weight?.value));
 }
 
 function updateExerciseWeightSemantics(form) {
@@ -1661,7 +1678,13 @@ function renderProgress(selectedId) {
     `;
   }
   const selected = tracked.find((item) => item.exercise.id === selectedId);
-  return selected ? renderProgressDetail(selected.exercise, selected.sessions) : renderProgressOverview(tracked);
+  if (!selected) return renderProgressOverview(tracked);
+  if (route.platesOnly != null && route.platesOnly !== Boolean(selected.exercise.platesOnly)) {
+    const sets = selected.sets.filter(set => Boolean(set.platesOnly) === route.platesOnly);
+    return renderProgressDetail({ ...selected.exercise, platesOnly: route.platesOnly },
+      groupSetsByWorkout(sets).map(sessionMetrics).filter(session => session.workCount > 0));
+  }
+  return renderProgressDetail(selected.exercise, selected.sessions);
 }
 
 // A plain fact about the last seven days; nothing is shown when they are empty.
@@ -1750,7 +1773,7 @@ function progressTabs(exercise, sessions) {
   const weighted = sessions.some((session) => session.bestSessionE1RM > 0);
   return [
     weighted ? tab("strength", "Сила", (session) => session.bestSessionE1RM || null, formatWeight, "кг", { note: tr("Оценка максимума на одно повторение по лучшему подходу. ★ — рекорд.", "Ühe korduse maksimumi hinnang parima seeria põhjal. ★ tähistab rekordit.") }) : null,
-    weighted ? tab("weight", "Вес", (session) => session.maxWorkingWeight || null, formatLoad, "кг") : null,
+    weighted || exercise.platesOnly ? tab("weight", "Вес", (session) => session.maxWorkingWeight || null, formatLoad, "кг") : null,
     tab("reps", "Повторы", (session) => session.maxReps || null, formatWeight, tr("повт.", "kordust"), { note: tr("Лучший подход тренировки.", "Treeningu parim seeria.") }),
     weighted ? tab("tonnage", "Тоннаж", (session) => session.tonnage, formatWeight, "кг", { type: "bar", note: tr("Вес × повторения без разминки.", "Raskus × kordused ilma soojenduseta.") }) : null,
     tab("rir", "Запас", (session) => session.avgReserve, formatWeight, "RIR", { note: tr("Ниже — ближе к отказу. Это не хорошо и не плохо.", "Madalam tähendab suutlikkuse piirile lähemal. See pole hea ega halb.") })
@@ -1784,7 +1807,9 @@ function renderProgressDetail(exercise, sessions) {
   const points = sessions.filter((session) => Number.isFinite(tab.pick(session)) && tab.pick(session) != null);
   const bestValue = info.points.length ? Math[info.metric.invert ? "min" : "max"](...info.points.map((point) => point.value)) : null;
   const milestone = info.metric.milestone ? nextMilestone(bestValue) : null;
-  const all = setsForExercise(exercise.id);
+  const saved = setsForExercise(exercise.id);
+  const all = saved.filter(set => Boolean(set.platesOnly) === Boolean(exercise.platesOnly));
+  const otherMode = saved.some(set => !set.warmup && Boolean(set.platesOnly) !== Boolean(exercise.platesOnly));
   const recordIds = recordSetIds(all);
   const recordIndexes = new Set(points.flatMap((session, index) => all.some((set) => recordIds.has(set.id) && dayKey(set.createdAt) === dayKey(session.date)) ? [index] : []));
   const ring = 2 * Math.PI * 42;
@@ -1794,6 +1819,11 @@ function renderProgressDetail(exercise, sessions) {
       <div><h1>${nameHtml(exercise)}</h1><span>${tr(`${sessions.length} трен.`, `${sessions.length} treeningut`)}</span></div>
       <span></span>
     </header>
+    ${otherMode ? `<div class="load-mode">
+      <button data-action="progress-mode" data-mode="total" aria-pressed="${!exercise.platesOnly}">${tr("С грифом", "Koos kangiga")}</button>
+      <button data-action="progress-mode" data-mode="plates" aria-pressed="${Boolean(exercise.platesOnly)}">${tr("Только блины", "Ainult kettad")}</button>
+    </div>` : ""}
+    ${exercise.platesOnly ? `<p class="pg-note">${tr("Показаны только подходы без веса грифа.", "Ainult seeriad ilma kangi massita.")}</p>` : ""}
     <section class="pg-hero">
       <div>
         <span>${info.metric.title}</span>
@@ -1941,13 +1971,13 @@ function renderHistoryDay(key, items, recordIds) {
         <span class="day-side">${dayRecords ? `<b class="verdict record">★ ${dayRecords}</b>` : ""}<i aria-hidden="true" class="${expanded ? "open" : ""}">›</i></span>
       </button>
       ${expanded ? exerciseGroupsForDay(items).map(({ exerciseId, exercise, sets, metrics }) => {
-        const exerciseKey = `${key}:${exerciseId}`;
+        const exerciseKey = `${key}:${exerciseId}${sets[0].platesOnly ? "-plates" : ""}`;
         const exerciseExpanded = expandedHistoryExercises.has(exerciseKey);
         const cardio = metrics.type === "cardio";
         return `
           <article class="history-exercise">
             <button class="exercise-toggle" data-action="history-exercise" data-key="${exerciseKey}">
-              <span>${nameHtml(exercise)}${cardio ? "" : renderVerdict(assessSession(sets, setsForExercise(exerciseId)))}</span>
+              <span>${nameHtml(exercise)}${sets[0].platesOnly ? tr(" · без грифа", " · ilma kangita") : ""}${cardio ? "" : renderVerdict(assessSession(sets, setsForExercise(exerciseId)))}</span>
               <small>${cardio ? `${formatDuration(metrics.durationSec)}${metrics.distanceM ? ` · ${formatDistanceKm(metrics.distanceKm)}` : ""}` : metrics.workingSets.length ? metrics.workingSets.map((set) => `${formatLoad(set.weight)}×${set.reps}`).join("  ") : tr("только разминка", "ainult soojendus")}</small>
             </button>
             ${exerciseExpanded ? `<div class="sets-list">${sets.map(renderSetRow).join("")}</div>` : ""}
@@ -2052,6 +2082,16 @@ const actions = {
     render();
     if (noteOpen) document.querySelector("[name='note']")?.focus();
   },
+  "load-mode": button => {
+    const exercise = state.exercises.find(item => item.id === route.id);
+    const platesOnly = button.dataset.mode === "plates";
+    if (!exercise || editingSetId || exercise.barWeight != null || Boolean(exercise.platesOnly) === platesOnly) return;
+    captureForm();
+    exercise.platesOnly = platesOnly;
+    keypadOpen = false;
+    saveState();
+    render();
+  },
   "set-type": (button) => {
     const warmup = button.dataset.warmup === "true";
     captureForm();
@@ -2096,6 +2136,10 @@ const actions = {
   "delete-set": (button) => deleteSet(button.dataset.id),
   "cancel-edit": () => {
     finishSetEditing();
+    render();
+  },
+  "progress-mode": button => {
+    route.platesOnly = button.dataset.mode === "plates";
     render();
   },
   "progress-tab": (button) => {
@@ -2170,7 +2214,7 @@ function bindAppEvents(app) {
     if (control.classList.contains("modal-backdrop") && target !== control) return;
     if (control.dataset.openExercise) return setRoute({ name: "exercise", id: control.dataset.openExercise });
     if (control.dataset.stepField) return stepField(control);
-    if (control.dataset.key) return handleKeypad(control.dataset.key);
+    if (control.dataset.key && !control.dataset.action) return handleKeypad(control.dataset.key);
     if (control.dataset.rirValue) return chooseRir(Number(control.dataset.rirValue));
     if (control.dataset.setField) return nativeKeyboard ? undefined : openKeypad(control.dataset.setField);
     if (control.dataset.detail) {
@@ -2288,8 +2332,9 @@ function stepField(button) {
   const minimum = !weight ? 1 : exercise?.equipmentType === "bodyweight" ? 0 : 0.25;
   const current = parseLoad(input.value) || 0;
   const delta = Number(button.dataset.delta);
-  const floor = weight ? Math.max(minimum, exercise?.barWeight || 0) : minimum;
-  const next = weight && exercise?.availableWeights?.length
+  const plates = editingSetId ? state.sets.find(s => s.id === editingSetId)?.platesOnly : exercise?.platesOnly;
+  const floor = weight && !plates ? Math.max(minimum, exercise?.barWeight || 0) : minimum;
+  const next = weight && !plates && exercise?.availableWeights?.length
     ? adjacentLoad(current, Math.sign(delta), { availableWeights: exercise.availableWeights, minWeight: floor }) ?? (current || exercise.availableWeights[0])
     : Math.max(floor, current + delta);
   input.value = String(weight ? Math.round(next * 100) / 100 : Math.round(next));
@@ -2374,6 +2419,7 @@ async function saveExercise(form) {
     equipmentType,
     dumbbellCount,
     barWeight,
+    platesOnly: barWeight == null && Boolean(existing?.platesOnly),
     availableWeights,
     reviewStep: Boolean(existing?.reviewStep && !form.dataset.manualStep && !availableWeights.length && equipmentType === "dumbbell" && dumbbellCount === 2),
     fixedIncrement: Boolean(form.dataset.manualStep || (existing?.fixedIncrement && existing.equipmentType === equipmentType)),
@@ -2383,8 +2429,13 @@ async function saveExercise(form) {
   };
   haptic(12);
   if (existing) {
+    const leavingPlateMode = existing.platesOnly && !values.platesOnly;
     Object.assign(existing, values, image ? { image, useCustomImage: true } : {});
     saveState();
+    if (leavingPlateMode) {
+      draftSet.weight = "";
+      exerciseDrafts.delete(existing.id);
+    }
     notify("Упражнение обновлено", "success");
     closeOverlay();
     return;
@@ -2436,6 +2487,7 @@ function saveSet(form) {
     values = {
       type: "strength",
       weight: parseLoad(draft.weight),
+      ...((existing || exercise).platesOnly ? { platesOnly: true } : {}),
       reps: Number(draft.reps),
       reserve: draft.reserve === "" || draft.reserve == null ? null : Number(draft.reserve),
       warmup: Boolean(draft.warmup)

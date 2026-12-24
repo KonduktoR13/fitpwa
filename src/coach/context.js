@@ -68,7 +68,7 @@ export function buildCoachContext(state, exerciseId, now = Date.now(), draftWeig
   const today = localDayKey(now);
   const grouped = new Map();
   (state.sets || [])
-    .filter((set) => set.exerciseId === exerciseId && set.type !== "cardio" && !set.warmup && Number(set.createdAt) <= now)
+    .filter((set) => set.exerciseId === exerciseId && Boolean(set.platesOnly) === Boolean(exercise.platesOnly) && set.type !== "cardio" && !set.warmup && Number(set.createdAt) <= now)
     .sort((a, b) => a.createdAt - b.createdAt)
     .forEach((set) => {
       const key = localDayKey(set.createdAt);
@@ -97,7 +97,7 @@ export function buildCoachContext(state, exerciseId, now = Date.now(), draftWeig
     exercise,
     historicalSessions,
     priorWork,
-    availableWeights: exercise.availableWeights,
+    availableWeights: exercise.platesOnly ? undefined : exercise.availableWeights,
     muscleActive: muscleKeptTraining(state.exercises, state.sets || [], exerciseId, now),
     currentSets,
     draftWeight: Number(draftWeight) || null,

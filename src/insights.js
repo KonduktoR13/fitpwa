@@ -17,7 +17,7 @@ export function estimatedE1rm(set) {
 export function validE1rmSet(set) {
   return (
     set?.type === "strength" &&
-    !set.warmup &&
+    !set.warmup && !set.platesOnly &&
     Number(set.weight) > 0 &&
     Number(set.reps) > 0 &&
     reserveValue(set) >= 0 &&
@@ -36,7 +36,7 @@ function workSets(sets) {
 export function assessSet(set, exerciseSets) {
   if (!set || set.type !== "strength" || set.warmup) return null;
   const day = dayKey(set.createdAt);
-  const work = workSets(exerciseSets).filter((item) => item.id !== set.id && item.createdAt <= set.createdAt);
+  const work = workSets(exerciseSets).filter((item) => Boolean(item.platesOnly) === Boolean(set.platesOnly) && item.id !== set.id && item.createdAt <= set.createdAt);
   const earlier = work.filter((item) => dayKey(item.createdAt) !== day);
   if (!earlier.length) return { kind: "first" };
 
@@ -67,6 +67,7 @@ export function assessSet(set, exerciseSets) {
     return { kind: "equal" };
   }
   const delta = set.weight - target.weight;
+  if (set.platesOnly) return { kind: delta > 0 ? "better" : "below", metric: "weight", delta };
   const change = estimatedE1rm(set) - estimatedE1rm(target);
   return { kind: change > EPSILON ? "better" : change < -EPSILON ? "below" : "equal", metric: "weight", delta };
 }
@@ -75,7 +76,7 @@ export function assessSet(set, exerciseSets) {
 // if that is at most one above the advised number.
 export function recordTarget(weight, reps, exerciseSets, now = Date.now()) {
   for (const candidate of [reps, reps + 1]) {
-    const result = assessSet({ id: "", type: "strength", weight, reps: candidate, reserve: 10, createdAt: now }, exerciseSets);
+    const result = assessSet({ id: "", type: "strength", weight, platesOnly: exerciseSets[0]?.platesOnly, reps: candidate, reserve: 10, createdAt: now }, exerciseSets);
     if (result?.kind === "record") return candidate;
   }
   return null;
@@ -99,7 +100,7 @@ export function assessSession(daySets, exerciseSets) {
   const work = workSets(daySets);
   if (!work.length) return null;
   const day = dayKey(work[0].createdAt);
-  const earlier = workSets(exerciseSets).filter((set) => dayKey(set.createdAt) < day);
+  const earlier = workSets(exerciseSets).filter((set) => Boolean(set.platesOnly) === Boolean(work[0].platesOnly) && dayKey(set.createdAt) < day);
   const records = work.filter((set) => assessSet(set, exerciseSets)?.kind === "record").length;
   if (!earlier.length) return { kind: "first", records: 0, setCount: work.length, previousCount: 0 };
   const previousDay = dayKey(earlier.at(-1).createdAt);
